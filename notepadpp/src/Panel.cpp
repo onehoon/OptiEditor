@@ -48,7 +48,9 @@ bool g_rowsLayoutInProgress = false;
 bool g_rowsLayoutPending = false;
 bool g_dockEdgeRepairPending = false;
 bool g_havePanelParentRect = false;
-RECT g_panelParentRect{};
+HWND g_panelDockParent = nullptr;
+HWND g_panelDockRoot = nullptr;
+RECT g_panelScreenRect{};
 int g_rowsLastWidth = -1;
 int g_rowsLastHeight = -1;
 int g_rowsLastDpi = 0;
@@ -1024,7 +1026,11 @@ LRESULT CALLBACK RowsWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
         }
         const auto maximum = std::max(info.nMax - static_cast<int>(info.nPage) + 1, 0);
         info.nPos = std::clamp(info.nPos, 0, maximum); SetScrollInfo(window, SB_VERT, &info, TRUE);
-        ScrollWindowEx(window, 0, previous - info.nPos, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE); return 0;
+        if (previous != info.nPos) {
+            ScrollWindowEx(window, 0, previous - info.nPos, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
+            for (auto& row : g_rows) if (IsCombo(row.editor)) row.editorPositioned = false;
+        }
+        return 0;
     }
     case WM_MOUSEWHEEL:
         SendMessageW(window, WM_VSCROLL, MAKEWPARAM(GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? SB_LINEUP : SB_LINEDOWN, 0), 0); return 0;
@@ -1074,11 +1080,9 @@ void ShowActionsMenu(HWND button) {
     default: break;
     }
 }
-RECT PanelRectInParent(HWND window) {
+RECT PanelRectOnScreen(HWND window) {
     RECT bounds{};
-    if (!GetWindowRect(window, &bounds)) return {};
-    const auto parent = GetParent(window);
-    if (parent) MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&bounds), 2);
+    GetWindowRect(window, &bounds);
     return bounds;
 }
 void ScheduleDockBoundaryRepair(HWND window) {
@@ -1088,21 +1092,30 @@ void ScheduleDockBoundaryRepair(HWND window) {
 }
 void RepairDockBoundary(HWND window) {
     g_dockEdgeRepairPending = false;
-    const auto parent = GetParent(window);
-    if (!parent) return;
-    const RECT current = PanelRectInParent(window);
-    if (!g_havePanelParentRect) {
-        g_panelParentRect = current;
+    const auto dockParent = GetParent(window);
+    const auto dockRoot = GetAncestor(window, GA_ROOT);
+    if (!dockParent || !dockRoot) return;
+    const RECT current = PanelRectOnScreen(window);
+    if (!g_havePanelParentRect || dockParent != g_panelDockParent || dockRoot != g_panelDockRoot) {
+        g_panelDockParent = dockParent;
+        g_panelDockRoot = dockRoot;
+        g_panelScreenRect = current;
         g_havePanelParentRect = true;
         return;
     }
-    const RECT previous = g_panelParentRect;
-    g_panelParentRect = current;
+    const RECT previous = g_panelScreenRect;
+    g_panelScreenRect = current;
+    if (previous.left == current.left) return;
     const int edge = std::min(previous.left, current.left);
     const int edgeEnd = std::max(previous.left, current.left);
-    RECT exposed{edge - Scale(3, window), std::min(previous.top, current.top),
-                 std::max(edgeEnd, edge + 1) + Scale(3, window), std::max(previous.bottom, current.bottom)};
-    if (exposed.bottom > exposed.top) InvalidateRect(parent, &exposed, TRUE);
+    RECT dirtyScreen{edge - Scale(3, window), std::min(previous.top, current.top),
+                     std::max(edgeEnd, edge + 1) + Scale(3, window), std::max(previous.bottom, current.bottom)};
+    MapWindowPoints(nullptr, dockRoot, reinterpret_cast<POINT*>(&dirtyScreen), 2);
+    RECT client{}; GetClientRect(dockRoot, &client);
+    RECT dirty{std::max(dirtyScreen.left, client.left), std::max(dirtyScreen.top, client.top),
+               std::min(dirtyScreen.right, client.right), std::min(dirtyScreen.bottom, client.bottom)};
+    if (dirty.right > dirty.left && dirty.bottom > dirty.top)
+        RedrawWindow(dockRoot, &dirty, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 void LayoutPanel(HWND window) {
     RECT client{}; GetClientRect(window, &client);
@@ -1142,6 +1155,10 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
     switch (message) {
     case WM_NCCREATE: g_state.panel = window; return DefWindowProcW(window, message, wParam, lParam);
     case WM_CREATE: {
+        g_havePanelParentRect = false;
+        g_panelDockParent = nullptr;
+        g_panelDockRoot = nullptr;
+        g_dockEdgeRepairPending = false;
         RefreshPalette(); RecreateFonts(window);
         const DWORD buttonStyle = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON;
         g_title = CreateWindowExW(0, L"STATIC", L"OptiEditor", WS_CHILD | WS_VISIBLE | SS_LEFT, 8, 8, 180, 32, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kTitle)), g_module, nullptr);
@@ -1190,6 +1207,8 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     case WM_APP_REPAINT_DOCK_EDGE: RepairDockBoundary(window); return 0;
     case WM_DESTROY:
+        g_havePanelParentRect = false;
+        g_dockEdgeRepairPending = false;
         if (g_panelFont) { DeleteObject(g_panelFont); g_panelFont = nullptr; }
         if (g_sectionFont) { DeleteObject(g_sectionFont); g_sectionFont = nullptr; }
         if (g_titleFont) { DeleteObject(g_titleFont); g_titleFont = nullptr; }
