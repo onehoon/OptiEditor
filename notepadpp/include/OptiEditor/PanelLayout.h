@@ -24,6 +24,7 @@ enum class PanelLayoutMode { singleLine, stacked };
 
 struct PanelRowGeometry {
     PanelControlRect sectionHeader;
+    PanelControlRect sectionDivider;
     PanelControlRect label;
     PanelControlRect editor;
     PanelControlRect remove;
@@ -41,10 +42,13 @@ struct PanelLayoutParameters {
     int maximumLabelWidth = 0;
     int minimumEditorWidth = 0;
     int labelEditorGap = 0;
+    int keyIndent = 0;
     int editorRemoveGap = 0;
     int removeWidth = 0;
     int headerHeight = 0;
     int headerGap = 0;
+    int sectionGap = 0;
+    int dividerHeight = 0;
     int rowPadding = 0;
     int stackedGap = 0;
     int bottomPadding = 0;

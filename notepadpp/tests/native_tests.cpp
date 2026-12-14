@@ -362,10 +362,13 @@ optieditor::npp::PanelLayoutParameters LayoutParameters(int logicalWidth, int dp
     parameters.maximumLabelWidth = ScaleForDpi(210, dpi);
     parameters.minimumEditorWidth = ScaleForDpi(116, dpi);
     parameters.labelEditorGap = ScaleForDpi(10, dpi);
+    parameters.keyIndent = ScaleForDpi(12, dpi);
     parameters.editorRemoveGap = ScaleForDpi(8, dpi);
     parameters.removeWidth = ScaleForDpi(26, dpi);
     parameters.headerHeight = ScaleForDpi(25, dpi);
-    parameters.headerGap = ScaleForDpi(4, dpi);
+    parameters.headerGap = ScaleForDpi(3, dpi);
+    parameters.sectionGap = ScaleForDpi(14, dpi);
+    parameters.dividerHeight = ScaleForDpi(1, dpi);
     parameters.rowPadding = ScaleForDpi(6, dpi);
     parameters.stackedGap = ScaleForDpi(5, dpi);
     parameters.bottomPadding = ScaleForDpi(8, dpi);
@@ -380,7 +383,8 @@ optieditor::npp::PanelLayoutParameters LayoutParameters(int logicalWidth, int dp
 void TestResponsivePanelGeometry() {
     using namespace optieditor::npp;
     for (const int dpi : {96, 120, 144}) {
-        const auto singleLine = CalculatePanelLayout(LayoutParameters(420, dpi));
+        const auto baseline = LayoutParameters(420, dpi);
+        const auto singleLine = CalculatePanelLayout(baseline);
         CHECK(singleLine.mode == PanelLayoutMode::singleLine);
         CHECK(singleLine.rows.size() == 3);
         CHECK(singleLine.editorWidth >= ScaleForDpi(116, dpi));
@@ -401,7 +405,17 @@ void TestResponsivePanelGeometry() {
         CHECK(singleLine.rows[0].hasSectionHeader);
         CHECK(singleLine.rows[0].sectionHeader.height == ScaleForDpi(25, dpi));
         CHECK(singleLine.rows[2].hasSectionHeader);
-        CHECK(singleLine.rows[2].sectionHeader.y >= singleLine.rows[1].top + singleLine.rows[1].height);
+        CHECK(singleLine.rows[0].sectionDivider.height == 0);
+        CHECK(singleLine.rows[2].sectionHeader.y - (singleLine.rows[1].top + singleLine.rows[1].height) == ScaleForDpi(14, dpi));
+        CHECK(singleLine.rows[2].sectionDivider.height == ScaleForDpi(1, dpi));
+        CHECK(singleLine.rows[2].sectionDivider.y >= singleLine.rows[1].top + singleLine.rows[1].height);
+        CHECK(singleLine.rows[2].sectionDivider.y + singleLine.rows[2].sectionDivider.height <= singleLine.rows[2].sectionHeader.y);
+        CHECK(singleLine.rows[0].sectionHeader.x == baseline.margin);
+        CHECK(singleLine.rows[0].label.x == baseline.margin + baseline.keyIndent);
+        CHECK(singleLine.rows[2].label.x == baseline.margin + baseline.keyIndent);
+        CHECK(singleLine.rows[0].top == singleLine.rows[0].sectionHeader.y + singleLine.rows[0].sectionHeader.height + baseline.headerGap);
+        CHECK(singleLine.rows[0].label.y - (singleLine.rows[0].sectionHeader.y + singleLine.rows[0].sectionHeader.height) <= ScaleForDpi(6, dpi));
+        CHECK(singleLine.contentHeight == singleLine.rows.back().top + singleLine.rows.back().height + baseline.bottomPadding);
 
         const auto narrower = CalculatePanelLayout(LayoutParameters(400, dpi));
         const auto narrowestSingle = CalculatePanelLayout(LayoutParameters(380, dpi));
@@ -421,6 +435,13 @@ void TestResponsivePanelGeometry() {
         CHECK(stacked.rows[0].label.width == stacked.rows[1].label.width);
         CHECK(stacked.rows[0].label.width == stacked.rows[2].label.width);
         CHECK(stacked.rows[0].remove.Right() == stacked.rows[1].remove.Right());
+        CHECK(stacked.rows[0].sectionHeader.x == baseline.margin);
+        CHECK(stacked.rows[0].label.x == baseline.margin + baseline.keyIndent);
+        CHECK(stacked.rows[0].label.y - (stacked.rows[0].sectionHeader.y + stacked.rows[0].sectionHeader.height) >= ScaleForDpi(4, dpi));
+        CHECK(stacked.rows[0].label.y - (stacked.rows[0].sectionHeader.y + stacked.rows[0].sectionHeader.height) <= ScaleForDpi(6, dpi));
+        CHECK(stacked.rows[2].sectionDivider.y + stacked.rows[2].sectionDivider.height <= stacked.rows[2].sectionHeader.y);
+        CHECK(stacked.rows[2].sectionHeader.y - (stacked.rows[1].top + stacked.rows[1].height) == ScaleForDpi(14, dpi));
+        CHECK(stacked.contentHeight == stacked.rows.back().top + stacked.rows.back().height + baseline.bottomPadding);
         for (const auto& row : stacked.rows) {
             CHECK(row.editor.y >= row.label.y + row.label.height);
             CHECK(std::abs((row.label.y + row.label.height / 2) - (row.remove.y + row.remove.height / 2)) <= 1);
