@@ -226,6 +226,32 @@ void TestLineEndingPreservation() {
     }
 }
 
+void TestDropdownAndTypedCommitValues() {
+    const auto* inputSetting = optieditor::FindSchemaSetting("FrameGen", "FGInput");
+    CHECK(inputSetting != nullptr);
+    const auto choices = optieditor::EditorOptions(*inputSetting);
+    CHECK(std::find(choices.begin(), choices.end(), "Upscaler") != choices.end());
+
+    std::string document =
+        "[FrameGen]\r\n"
+        "FGInput=NoFG\r\n"
+        "FGOutput=FSRFG\r\n"
+        "FGNvngxReplacement=Nukems\r\n"
+        "Unrelated=keep this value\r\n";
+    const auto selected = *std::find(choices.begin(), choices.end(), "Upscaler");
+    CHECK(optieditor::TryReplaceUniqueValue(document, {"FrameGen", "FGInput"}, selected));
+    CHECK(optieditor::HasUniqueIniValue(document, {"FrameGen", "FGInput"}, "Upscaler"));
+    CHECK(optieditor::HasUniqueIniValue(document, {"FrameGen", "FGOutput"}, "FSRFG"));
+    CHECK(optieditor::HasUniqueIniValue(document, {"FrameGen", "FGNvngxReplacement"}, "Nukems"));
+    CHECK(optieditor::HasUniqueIniValue(document, {"FrameGen", "Unrelated"}, "keep this value"));
+
+    const std::string typedProvider = "mIxEd_Custom_Name";
+    CHECK(optieditor::ValidateSettingValue(optieditor::FindSchemaSetting("FrameGen", "FGNvngxReplacement"), typedProvider));
+    CHECK(optieditor::TryReplaceUniqueValue(document, {"FrameGen", "FGNvngxReplacement"}, typedProvider));
+    CHECK(optieditor::HasUniqueIniValue(document, {"FrameGen", "FGNvngxReplacement"}, typedProvider));
+    CHECK(document.find("\r\nFGInput=Upscaler\r\nFGOutput=FSRFG\r\n") != std::string::npos);
+}
+
 void TestFavoritesPersistenceAndOrdering() {
     TempDirectory temp;
     const auto file = temp.path / "favorites.dat";
@@ -275,6 +301,7 @@ int main() {
         TestSeedAndSchema();
         TestIniByteRangesAndDuplicates();
         TestLineEndingPreservation();
+        TestDropdownAndTypedCommitValues();
         TestFavoritesPersistenceAndOrdering();
         std::cout << "Passed " << checks << " native checks.\n";
         return 0;
