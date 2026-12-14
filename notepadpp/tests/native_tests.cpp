@@ -88,6 +88,17 @@ void TestSeedAndSchema() {
     CHECK(integer->maximumInteger == std::numeric_limits<std::int32_t>::max());
     CHECK(optieditor::ValidateSettingValue(integer, "2147483647"));
     CHECK(!optieditor::ValidateSettingValue(integer, "2147483648"));
+    const auto* unboundedInteger = optieditor::FindSchemaSetting("XeSS", "NetworkModel");
+    CHECK(unboundedInteger != nullptr);
+    CHECK(unboundedInteger->valueType == "integer");
+    CHECK(unboundedInteger->minimumInteger == std::numeric_limits<std::int32_t>::min());
+    CHECK(unboundedInteger->maximumInteger == std::numeric_limits<std::int32_t>::max());
+    CHECK(!optieditor::ValidateSettingValue(unboundedInteger, "2147483648"));
+    const auto* lowerBoundedInteger = optieditor::FindSchemaSetting("XeFG", "InterpolationCount");
+    CHECK(lowerBoundedInteger != nullptr);
+    CHECK(lowerBoundedInteger->minimumInteger == 1);
+    CHECK(lowerBoundedInteger->maximumInteger == std::numeric_limits<std::int32_t>::max());
+    CHECK(!optieditor::ValidateSettingValue(lowerBoundedInteger, "0"));
     const auto* numericShortcut = optieditor::FindSchemaSetting("Menu", "ShortcutKey");
     CHECK(numericShortcut != nullptr);
     CHECK(optieditor::ValidateSettingValue(numericShortcut, "auto"));

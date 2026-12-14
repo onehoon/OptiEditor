@@ -35,15 +35,17 @@ def main() -> None:
         minimum_integer = "std::nullopt"
         maximum_integer = "std::nullopt"
         if item["valueType"] == "integer":
+            minimum_integer = "std::optional<std::int64_t>{-2147483648LL}"
+            maximum_integer = "std::optional<std::int64_t>{2147483647LL}"
             for key, target in (("minimum", "minimum_integer"), ("maximum", "maximum_integer")):
                 value = item[key]
                 if value is not None:
                     if isinstance(value, bool) or int(value) != value:
                         raise SystemExit(f"Expected an integer {key} for {item['id']}.")
                     if target == "minimum_integer":
-                        minimum_integer = f"std::optional<std::int64_t>{{{int(value)}}}"
+                        minimum_integer = f"std::optional<std::int64_t>{{{int(value)}LL}}"
                     else:
-                        maximum_integer = f"std::optional<std::int64_t>{{{int(value)}}}"
+                        maximum_integer = f"std::optional<std::int64_t>{{{int(value)}LL}}"
         options = ", ".join(cpp_string(option["value"]) for option in item["options"])
         lines.append(
             "        {" + ", ".join((
