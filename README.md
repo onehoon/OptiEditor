@@ -87,6 +87,38 @@ OptiScaler Update permits upgrades, downgrades, and equal-version replacement wi
 - Automatically download, apply, and restart when an update is available.
 - Continue opening the currently installed version if the update check fails.
 
+## Notepad++ plugin (OptiScaler 0.10 only)
+
+The separate native x64 Notepad++ plugin edits the active `OptiScaler.ini` buffer using the OptiScaler 0.10 schema. It does not scan game folders, inspect proxy binaries, or support the OptiScaler 0.9 schema. The desktop OptiEditor app and its release packages are unchanged.
+
+### Install
+
+1. Download the `OptiEditor-NotepadPlusPlus-x64` ZIP from the **Notepad++ plugin CI** run's Artifacts section.
+2. Extract its `OptiEditor` folder into Notepad++'s `plugins` folder. The result must be `Notepad++\plugins\OptiEditor\OptiEditor.dll`.
+3. Restart 64-bit Notepad++ and open **Plugins → OptiEditor → OptiEditor Favorites**.
+
+### Use
+
+- The dock panel appears for an open file whose basename is `OptiScaler.ini`, case-insensitively. It hides for other files. Reopen it from the Plugins menu at any time.
+- Favorites show live values from the active buffer. The default order is `FrameGen.Enabled`, `FrameGen.FGInput`, `FrameGen.FGOutput`, `FrameGen.FGNvngxReplacement`, `Spoofing.Dxgi`, `Plugins.LoadAsiPlugins`, `Plugins.LoadReshade`, and `Log.LogToFile`.
+- Press **Enter** in `FGNvngxReplacement` to commit that provider value, or select **Apply changes** to apply all pending values. These edits change the in-memory buffer and create one undo action; use **Ctrl+S** to save the file. **Escape** cancels the current provider value.
+- `FGNvngxReplacement` offers `auto`, `MFGUnlocker`, and `XeFG_NVNGX`, while still allowing free text such as an existing `Nukems` value. Provider spelling and case are kept as entered.
+- **Add keys…** searches active keys in the current INI. **Add current** adds the key under the caret. Remove, drag to reorder, and **Restore defaults** change the saved favorites only; they do not edit the INI buffer.
+- Favorites are saved in Notepad++'s plugin configuration folder and are shared across INI files. Removing every favorite is preserved across restarts; **Restore defaults** seeds the original eight again.
+- Only unique, present keys can be applied. Unknown values are kept until changed. The plugin replaces only the value bytes, preserving surrounding spacing, comments, line endings, and encoding; duplicate or missing keys are not edited.
+
+### Build and manual verification
+
+Build and run the native tests from a Visual Studio Developer PowerShell:
+
+```powershell
+cmake -S notepadpp -B build/notepadpp -A x64
+cmake --build build/notepadpp --config Release --parallel
+ctest --test-dir build/notepadpp -C Release --output-on-failure
+```
+
+The DLL is staged at `build\notepadpp\stage\OptiEditor\OptiEditor.dll`. Before distributing it, verify in 64-bit Notepad++ with two different game `OptiScaler.ini` buffers and a regular INI: switch tabs and split views, change values, cancel with Escape, apply, undo and redo, save with Ctrl+S, reopen the files, and confirm no value crosses between documents. Also check manual edits in the editor, UTF-8 comments, CRLF and LF files, and reordering/removing all favorites followed by a restart and **Restore defaults**. This manual Notepad++ check is separate from the automated native tests.
+
 ## Requirements
 
 - Windows 10 version 1809, build 17763 or later, or Windows 11
