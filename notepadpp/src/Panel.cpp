@@ -21,18 +21,13 @@ constexpr int kEditorBase = 3000, kRemoveBase = 4000, kGripBase = 5000;
 constexpr UINT WM_APP_REFRESH_ROWS = WM_APP + 11;
 constexpr UINT WM_APP_COMMIT_ROW = WM_APP + 13;
 constexpr UINT WM_APP_CANCEL_ROW = WM_APP + 14;
-constexpr UINT WM_APP_GRIP_START = WM_APP + 15;
-constexpr UINT WM_APP_GRIP_MOVE = WM_APP + 16;
 constexpr UINT WM_APP_GRIP_END = WM_APP + 17;
-constexpr UINT WM_APP_GRIP_CANCEL = WM_APP + 18;
 
 struct RowWidget { IniKey key; std::size_t favoriteIndex = 0; bool duplicate = false; HWND grip = nullptr; HWND label = nullptr; HWND editor = nullptr; HWND remove = nullptr; };
 struct VisibleFavorite { IniKey key; std::size_t favoriteIndex = 0; std::string rawValue; bool duplicate = false; };
 struct AddDialogState { UINT_PTR bufferId = 0; int codePage = CP_ACP; std::vector<IniKey> keys; };
 std::vector<RowWidget> g_rows;
-std::vector<std::size_t> g_visibleFavoriteIndices;
 HWND g_emptyMessage = nullptr;
-std::size_t g_dragFromFavorite = static_cast<std::size_t>(-1);
 
 LRESULT CALLBACK RowsWindowProc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK PanelWindowProc(HWND, UINT, WPARAM, LPARAM);
@@ -70,6 +65,16 @@ void RemovePending(const IniKey& key) {
     std::erase_if(g_state.pending, [&](const auto& item) { return optieditor::SameIniKey(item.key, key); });
     if (g_state.pending.empty()) g_state.pendingBuffer = 0;
 }
+void ReconcilePending(const ActiveDocument& document) {
+    if (g_state.applyingPending || g_state.pending.empty() || g_state.pendingBuffer != document.bufferId) return;
+    const auto previousSize = g_state.pending.size();
+    std::erase_if(g_state.pending, [&](const auto& pending) {
+        return !optieditor::HasUniqueIniValue(document.bytes, pending.key, pending.originalRawValue);
+    });
+    if (g_state.pending.size() == previousSize) return;
+    if (g_state.pending.empty()) g_state.pendingBuffer = 0;
+    SetStatus(L"A pending edit was discarded because its live value changed in the document.");
+}
 std::vector<VisibleFavorite> BuildVisibleFavorites(const ActiveDocument* document) {
     std::vector<VisibleFavorite> result;
     if (!document || !IsOptiScalerDocument(*document)) return result;
@@ -94,7 +99,6 @@ void SetEditorText(HWND editor, const std::wstring& value) {
 void DestroyRows() {
     for (auto& row : g_rows) { if (row.grip) DestroyWindow(row.grip); if (row.label) DestroyWindow(row.label); if (row.editor) DestroyWindow(row.editor); if (row.remove) DestroyWindow(row.remove); }
     g_rows.clear();
-    g_visibleFavoriteIndices.clear();
     if (g_emptyMessage) { DestroyWindow(g_emptyMessage); g_emptyMessage = nullptr; }
 }
 void UpdateScrollRange(HWND window) {
@@ -165,7 +169,6 @@ void CreateRows(HWND window, const std::vector<VisibleFavorite>& favorites, cons
             EnableWindow(row.editor, !favorite.duplicate && document && !document->readOnly);
         }
         EnableWindow(row.remove, TRUE);
-        if (!favorite.duplicate) g_visibleFavoriteIndices.push_back(favorite.favoriteIndex);
         g_rows.push_back(std::move(row));
     }
     g_state.rebuilding = false;
@@ -204,9 +207,15 @@ void StageRow(std::size_t rowIndex) {
     if (g_state.pending.empty()) g_state.pendingBuffer = document->bufferId;
     if (g_state.pendingBuffer != document->bufferId) { g_state.pending.clear(); g_state.pendingBuffer = document->bufferId; }
     const auto live = optieditor::FindIniEntries(document->bytes, row.key);
-    if (live.size() == 1 && BytesToWide(live.front().value, document->codePage) == value) RemovePending(row.key);
+    if (live.size() != 1) {
+        RemovePending(row.key);
+        SetStatus(L"The live key is missing or duplicated; no value was staged.");
+        RefreshPanel();
+        return;
+    }
+    if (BytesToWide(live.front().value, document->codePage) == value) RemovePending(row.key);
     else if (auto* pending = FindPending(row.key)) pending->value = value;
-    else g_state.pending.push_back({row.key, value});
+    else g_state.pending.push_back({row.key, value, live.front().value});
     SetStatus(g_state.pending.empty() ? L"Live values update as the document changes." : std::to_wstring(g_state.pending.size()) + L" pending value(s). Select Apply changes to edit the buffer.");
 }
 void DiscardRow(std::size_t rowIndex) {
@@ -226,7 +235,12 @@ void ApplyPending(const IniKey* onlyKey = nullptr) {
     if (original->readOnly) { SetStatus(L"The active document is read only."); return; }
 
     std::vector<IniKey> completed;
+    std::vector<IniKey> discarded;
     std::vector<std::wstring> issues;
+    struct ApplyingPendingGuard {
+        ApplyingPendingGuard() { g_state.applyingPending = true; }
+        ~ApplyingPendingGuard() { g_state.applyingPending = false; }
+    } applyingPendingGuard;
     SendMessageW(original->scintilla, SCI_BEGINUNDOACTION, 0, 0);
     for (const auto& pending : g_state.pending) {
         if (onlyKey && !optieditor::SameIniKey(pending.key, *onlyKey)) continue;
@@ -238,8 +252,9 @@ void ApplyPending(const IniKey* onlyKey = nullptr) {
         }
         if (current->readOnly) { issues.push_back(L"Read only: " + KeyCaption(pending.key, current->codePage)); continue; }
         const auto entries = optieditor::FindIniEntries(current->bytes, pending.key);
-        if (entries.size() != 1) {
-            issues.push_back((entries.empty() ? L"Missing: " : L"Duplicate: ") + KeyCaption(pending.key, current->codePage));
+        if (entries.size() != 1 || entries.front().value != pending.originalRawValue) {
+            discarded.push_back(pending.key);
+            issues.push_back(L"Live value changed; pending edit discarded: " + KeyCaption(pending.key, current->codePage));
             continue;
         }
         bool validEncoding = false;
@@ -261,7 +276,11 @@ void ApplyPending(const IniKey* onlyKey = nullptr) {
             SetStatus(L"The active document changed before the edit; pending values were discarded."); RefreshPanel(); return;
         }
         const auto latest = optieditor::FindIniEntries(current->bytes, pending.key);
-        if (latest.size() != 1) { issues.push_back(L"The key changed or became ambiguous: " + KeyCaption(pending.key, current->codePage)); continue; }
+        if (latest.size() != 1 || latest.front().value != pending.originalRawValue) {
+            discarded.push_back(pending.key);
+            issues.push_back(L"Live value changed; pending edit discarded: " + KeyCaption(pending.key, current->codePage));
+            continue;
+        }
         SendMessageW(current->scintilla, SCI_SETTARGETSTART, static_cast<WPARAM>(latest.front().valueStart), 0);
         SendMessageW(current->scintilla, SCI_SETTARGETEND, static_cast<WPARAM>(latest.front().valueStart + latest.front().valueLength), 0);
         const auto replaced = SendMessageW(current->scintilla, SCI_REPLACETARGET, static_cast<WPARAM>(candidate.size()), reinterpret_cast<LPARAM>(candidate.c_str()));
@@ -270,6 +289,7 @@ void ApplyPending(const IniKey* onlyKey = nullptr) {
     }
     SendMessageW(original->scintilla, SCI_ENDUNDOACTION, 0, 0);
     for (const auto& key : completed) RemovePending(key);
+    for (const auto& key : discarded) RemovePending(key);
     if (g_state.pending.empty()) g_state.pendingBuffer = 0;
     if (issues.empty()) SetStatus(completed.empty() ? L"No values changed." : L"Applied " + std::to_wstring(completed.size()) + L" value(s) to the active buffer. Press Ctrl+S to save the file.");
     else SetStatus((completed.empty() ? L"No values applied. " : L"Applied " + std::to_wstring(completed.size()) + L" value(s). ") + issues.front());
@@ -368,16 +388,11 @@ LRESULT CALLBACK ComboEditSubclass(HWND window, UINT message, WPARAM wParam, LPA
 }
 LRESULT CALLBACK GripSubclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR favoriteIndex) {
     const auto rows = GetParent(window);
-    if (message == WM_LBUTTONDOWN) { SetCapture(window); SendMessageW(rows, WM_APP_GRIP_START, static_cast<WPARAM>(favoriteIndex), 0); return 0; }
-    if (message == WM_MOUSEMOVE && GetCapture() == window && (wParam & MK_LBUTTON)) {
-        POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}; MapWindowPoints(window, rows, &point, 1);
-        SendMessageW(rows, WM_APP_GRIP_MOVE, static_cast<WPARAM>(favoriteIndex), point.y); return 0;
-    }
+    if (message == WM_LBUTTONDOWN) { SetCapture(window); return 0; }
     if (message == WM_LBUTTONUP && GetCapture() == window) {
         POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}; MapWindowPoints(window, rows, &point, 1);
         ReleaseCapture(); SendMessageW(rows, WM_APP_GRIP_END, static_cast<WPARAM>(favoriteIndex), point.y); return 0;
     }
-    if (message == WM_CAPTURECHANGED) SendMessageW(rows, WM_APP_GRIP_CANCEL, 0, 0);
     return DefSubclassProc(window, message, wParam, lParam);
 }
 LRESULT CALLBACK RowsWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -402,19 +417,17 @@ LRESULT CALLBACK RowsWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
     }
     case WM_MOUSEWHEEL:
         SendMessageW(window, WM_VSCROLL, MAKEWPARAM(GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? SB_LINEUP : SB_LINEDOWN, 0), 0); return 0;
-    case WM_APP_GRIP_START: g_dragFromFavorite = static_cast<std::size_t>(wParam); return 0;
-    case WM_APP_GRIP_MOVE: return 0;
     case WM_APP_GRIP_END: {
-        const auto from = g_dragFromFavorite; g_dragFromFavorite = static_cast<std::size_t>(-1);
-        if (from >= g_state.favorites.size() || g_visibleFavoriteIndices.empty()) return 0;
+        const auto from = static_cast<std::size_t>(wParam);
+        if (from >= g_state.favorites.size() || g_rows.empty()) return 0;
         SCROLLINFO info{}; info.cbSize = sizeof(info); info.fMask = SIF_POS; GetScrollInfo(window, SB_VERT, &info);
-        const int target = std::clamp((static_cast<int>(lParam) + info.nPos) / kRowHeight, 0, static_cast<int>(g_visibleFavoriteIndices.size()) - 1);
-        if (optieditor::MoveFavorite(g_state.favorites, from, g_visibleFavoriteIndices[static_cast<std::size_t>(target)])) {
+        const auto targetRow = std::clamp((static_cast<int>(lParam) + info.nPos - 5) / kRowHeight,
+                                          0, static_cast<int>(g_rows.size()) - 1);
+        if (optieditor::MoveFavorite(g_state.favorites, from, g_rows[static_cast<std::size_t>(targetRow)].favoriteIndex)) {
             PersistFavorites(); SetStatus(L"Favorites reordered; the document was not changed."); RefreshPanel();
         }
         return 0;
     }
-    case WM_APP_GRIP_CANCEL: g_dragFromFavorite = static_cast<std::size_t>(-1); return 0;
     case WM_COMMAND: {
         const auto id = LOWORD(wParam), code = HIWORD(wParam);
         if (id >= kEditorBase && id < kRemoveBase && (code == EN_CHANGE || code == CBN_EDITCHANGE || code == CBN_SELCHANGE)) { StageRow(id - kEditorBase); return 0; }
@@ -500,8 +513,11 @@ void PluginReady() { g_state.ready = true; g_state.activeBuffer = 0; DocumentSwi
 void DocumentSwitched() {
     const auto document = GetActiveDocument();
     const auto bufferId = document ? document->bufferId : 0;
-    if (g_state.activeBuffer != 0 && bufferId != g_state.activeBuffer && !g_state.pending.empty()) {
+    if (!g_state.pending.empty() &&
+        (!document || bufferId != g_state.pendingBuffer || !IsOptiScalerDocument(*document))) {
         g_state.pending.clear(); g_state.pendingBuffer = 0; SetStatus(L"Pending values were discarded when the active document changed.");
+    } else if (document) {
+        ReconcilePending(*document);
     }
     g_state.activeBuffer = bufferId;
     if (document && IsOptiScalerDocument(*document) && g_state.wantsPanelVisible) {
@@ -511,7 +527,10 @@ void DocumentSwitched() {
 void ScintillaChanged(HWND source) {
     if (!g_state.ready) return;
     const auto document = GetActiveDocument();
-    if (document && source == document->scintilla) RefreshPanel();
+    if (document && source == document->scintilla) {
+        ReconcilePending(*document);
+        RefreshPanel();
+    }
 }
 void PluginShutdown() { g_state.pending.clear(); g_state.pendingBuffer = 0; }
 void SetStatus(std::wstring text) {

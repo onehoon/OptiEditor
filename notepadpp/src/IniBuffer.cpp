@@ -101,6 +101,11 @@ std::vector<IniEntry> FindIniEntries(std::string_view bytes, const IniKey& key) 
     return matches;
 }
 
+bool HasUniqueIniValue(std::string_view bytes, const IniKey& key, std::string_view expectedValue) {
+    const auto matches = FindIniEntries(bytes, key);
+    return matches.size() == 1 && matches.front().value == expectedValue;
+}
+
 std::optional<IniEntry> FindIniEntryOnLine(std::string_view bytes, std::size_t position) {
     for (auto& entry : ParseIniBuffer(bytes)) {
         if (position >= entry.lineStart && position <= entry.lineEnd) return entry;

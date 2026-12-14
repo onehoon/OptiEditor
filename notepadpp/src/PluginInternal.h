@@ -21,6 +21,7 @@ struct ActiveDocument {
 struct PendingEdit {
     IniKey key;
     std::wstring value;
+    std::string originalRawValue;
 };
 struct PluginState {
     NppData notepad{};
@@ -35,6 +36,7 @@ struct PluginState {
     bool ready = false;
     bool wantsPanelVisible = true;
     bool rebuilding = false;
+    bool applyingPending = false;
     std::wstring statusText;
 };
 

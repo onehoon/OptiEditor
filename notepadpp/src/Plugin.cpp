@@ -197,18 +197,23 @@ extern "C" __declspec(dllexport) FuncItem* getFuncsArray(int* count) {
 }
 extern "C" __declspec(dllexport) void beNotified(SCNotification* notification) {
     if (!notification) return;
+    const auto code = notification->nmhdr.code;
+    if (code == NPPN_GLOBALMODIFIED || code == NPPN_READONLYCHANGED) {
+        if (!g_state.ready) return;
+        const auto changedBuffer = reinterpret_cast<UINT_PTR>(notification->nmhdr.hwndFrom);
+        const auto activeBuffer = static_cast<UINT_PTR>(SendMessageW(
+            g_state.notepad._nppHandle, NPPM_GETCURRENTBUFFERID, 0, 0));
+        if (changedBuffer == activeBuffer) DocumentSwitched();
+        return;
+    }
     if (notification->nmhdr.hwndFrom == g_state.notepad._nppHandle) {
-        switch (notification->nmhdr.code) {
+        switch (code) {
         case NPPN_READY: PluginReady(); break;
         case NPPN_BUFFERACTIVATED:
         case NPPN_FILEOPENED:
         case NPPN_FILECLOSED: DocumentSwitched(); break;
-        case NPPN_GLOBALMODIFIED: {
-            int view = 0;
-            SendMessageW(g_state.notepad._nppHandle, NPPM_GETCURRENTSCINTILLA, 0, reinterpret_cast<LPARAM>(&view));
-            ScintillaChanged(view == 1 ? g_state.notepad._scintillaSecondHandle : g_state.notepad._scintillaMainHandle);
-            break;
-        }
+        case NPPN_FILESAVED:
+        case NPPN_FILERENAMED: DocumentSwitched(); break;
         case NPPN_SHUTDOWN: PluginShutdown(); break;
         default: break;
         }

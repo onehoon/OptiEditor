@@ -24,6 +24,7 @@ struct IniEntry {
 bool SameIniKey(const IniKey& left, const IniKey& right);
 std::vector<IniEntry> ParseIniBuffer(std::string_view bytes);
 std::vector<IniEntry> FindIniEntries(std::string_view bytes, const IniKey& key);
+bool HasUniqueIniValue(std::string_view bytes, const IniKey& key, std::string_view expectedValue);
 std::optional<IniEntry> FindIniEntryOnLine(std::string_view bytes, std::size_t position);
 bool TryReplaceUniqueValue(std::string& bytes, const IniKey& key, std::string_view replacement, std::string* error = nullptr);
 }

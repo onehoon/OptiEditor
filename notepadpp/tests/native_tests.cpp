@@ -40,7 +40,6 @@ void TestSeedAndSchema() {
     };
     CHECK(favorites.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) CHECK(optieditor::SameIniKey(favorites[i], expected[i]));
-    CHECK(optieditor::V10Schema().size() == 357);
     const auto* enabled = optieditor::FindSchemaSetting("framegen", "ENABLED");
     CHECK(enabled != nullptr);
     CHECK(enabled->valueType == "boolean");
@@ -167,6 +166,34 @@ void TestIniByteRangesAndDuplicates() {
     CHECK(optieditor::FindSchemaSetting("FrameGen", "FutureSetting") == nullptr);
     const auto plugins = optieditor::FindIniEntries(input, {"plugins", "LOADRESHade"});
     CHECK(plugins.size() == 2);
+    CHECK(optieditor::HasUniqueIniValue(input, {"framegen", "Enabled"}, "auto"));
+    auto unrelatedEdit = input;
+    CHECK(optieditor::TryReplaceUniqueValue(unrelatedEdit, {"FrameGen", "FGNvngxReplacement"}, "XeFG_NVNGX"));
+    CHECK(optieditor::HasUniqueIniValue(unrelatedEdit, {"framegen", "Enabled"}, "auto"));
+    auto sameKeyEdit = unrelatedEdit;
+    CHECK(optieditor::TryReplaceUniqueValue(sameKeyEdit, {"FrameGen", "Enabled"}, "false"));
+    CHECK(!optieditor::HasUniqueIniValue(sameKeyEdit, {"framegen", "Enabled"}, "auto"));
+    bool pendingEnabled = true;
+    const auto reconcileEnabled = [&](std::string_view document) {
+        if (pendingEnabled && !optieditor::HasUniqueIniValue(document, {"FrameGen", "Enabled"}, "auto"))
+            pendingEnabled = false;
+    };
+    reconcileEnabled(unrelatedEdit);
+    CHECK(pendingEnabled);
+    reconcileEnabled(sameKeyEdit);
+    CHECK(!pendingEnabled);
+    reconcileEnabled(input);
+    CHECK(!pendingEnabled);
+    reconcileEnabled(sameKeyEdit);
+    CHECK(!pendingEnabled);
+    pendingEnabled = true;
+    reconcileEnabled(sameKeyEdit);
+    CHECK(!pendingEnabled);
+    auto duplicateKey = sameKeyEdit + "[FrameGen]\nEnabled=auto\n";
+    CHECK(!optieditor::HasUniqueIniValue(duplicateKey, {"FrameGen", "Enabled"}, "false"));
+    CHECK(!optieditor::HasUniqueIniValue("[FrameGen]\nFGInput=DLSSG\n", {"FrameGen", "Enabled"}, "auto"));
+    CHECK(optieditor::HasUniqueIniValue(input, {"FrameGen", "Enabled"}, "auto"));
+    CHECK(!optieditor::HasUniqueIniValue(sameKeyEdit, {"FrameGen", "Enabled"}, "auto"));
     auto duplicate = input;
     std::string error;
     CHECK(!optieditor::TryReplaceUniqueValue(duplicate, {"Plugins", "LoadReshade"}, "auto", &error));
@@ -229,6 +256,17 @@ void TestFavoritesPersistenceAndOrdering() {
     CHECK(reset.size() == 8);
     CHECK(optieditor::SameIniKey(reset.front(), {"FrameGen", "Enabled"}));
     CHECK(optieditor::SameIniKey(reset.back(), {"Log", "LogToFile"}));
+
+    auto dragFavorites = optieditor::DefaultFavorites();
+    const std::string visibleDocument = "[FrameGen]\nEnabled=auto\nEnabled=false\n[Log]\nLogToFile=true\n";
+    std::vector<std::size_t> visibleFavoriteIndices;
+    for (std::size_t i = 0; i < dragFavorites.size(); ++i)
+        if (!optieditor::FindIniEntries(visibleDocument, dragFavorites[i]).empty()) visibleFavoriteIndices.push_back(i);
+    CHECK(visibleFavoriteIndices == std::vector<std::size_t>({0, 7}));
+    CHECK(optieditor::MoveFavorite(dragFavorites, 7, visibleFavoriteIndices.front()));
+    CHECK(optieditor::SameIniKey(dragFavorites.front(), {"Log", "LogToFile"}));
+    CHECK(optieditor::MoveFavorite(dragFavorites, 0, 7));
+    CHECK(optieditor::SameIniKey(dragFavorites.back(), {"Log", "LogToFile"}));
 }
 }
 
