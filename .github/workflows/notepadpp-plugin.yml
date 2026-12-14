@@ -1,0 +1,57 @@
+name: Notepad++ plugin CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "notepadpp/**"
+      - "schema/optiscaler-v10-master.json"
+      - "README.md"
+      - ".github/workflows/notepadpp-plugin.yml"
+  push:
+    branches: [main]
+    paths:
+      - "notepadpp/**"
+      - "schema/optiscaler-v10-master.json"
+      - "README.md"
+      - ".github/workflows/notepadpp-plugin.yml"
+  workflow_dispatch:
+
+jobs:
+  build-test-package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Configure x64 plugin
+        run: cmake -S notepadpp -B build/notepadpp -A x64
+
+      - name: Build plugin and native tests
+        run: cmake --build build/notepadpp --config Release --parallel
+
+      - name: Run native tests
+        run: ctest --test-dir build/notepadpp -C Release --output-on-failure
+
+      - name: Package plugin
+        shell: pwsh
+        run: |
+          $dll = Join-Path $env:GITHUB_WORKSPACE 'build/notepadpp/stage/OptiEditor/OptiEditor.dll'
+          if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+            throw "Expected plugin DLL was not produced: $dll"
+          }
+          $package = Join-Path $env:RUNNER_TEMP 'optieditor-npp-package'
+          $pluginFolder = Join-Path $package 'OptiEditor'
+          New-Item -ItemType Directory -Path $pluginFolder -Force | Out-Null
+          Copy-Item -LiteralPath $dll -Destination (Join-Path $pluginFolder 'OptiEditor.dll')
+          $zip = Join-Path $env:RUNNER_TEMP 'OptiEditor-NotepadPlusPlus-x64.zip'
+          Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OptiEditor-NotepadPlusPlus-x64
+          path: ${{ runner.temp }}/OptiEditor-NotepadPlusPlus-x64.zip
+          if-no-files-found: error
