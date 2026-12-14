@@ -84,6 +84,7 @@ std::vector<std::string> EditorOptions(const SchemaSetting& setting) {
     if (EqualInsensitive(setting.section, "FrameGen") && EqualInsensitive(setting.key, "FGNvngxReplacement")) {
         result.emplace_back("MFGUnlocker");
         result.emplace_back("XeFG_NVNGX");
+        result.emplace_back("dlssg-to-xefg");
         return result;
     }
     for (const auto& option : setting.options) {

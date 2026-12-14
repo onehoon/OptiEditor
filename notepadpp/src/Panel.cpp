@@ -1,5 +1,6 @@
 #include "PluginInternal.h"
 #include "OptiEditor/IniBuffer.h"
+#include "OptiEditor/PanelLayout.h"
 #include "OptiEditor/Schema.h"
 #include "Docking.h"
 #include "Resource.h"
@@ -16,45 +17,46 @@ constexpr wchar_t kPanelClass[] = L"OptiEditorFavoritesDockPanel";
 constexpr wchar_t kRowsClass[] = L"OptiEditorFavoritesRows";
 constexpr int kSave = 101, kActions = 102, kTitle = 103, kStatus = 104, kRows = 105;
 constexpr int kAddKeys = 201, kAddCurrent = 202, kRestore = 203;
-constexpr int kEditorBase = 3000, kRemoveBase = 4000, kGripBase = 5000;
+constexpr int kEditorBase = 3000, kRemoveBase = 4000;
 constexpr UINT WM_APP_REFRESH_ROWS = WM_APP + 11;
 constexpr UINT WM_APP_COMMIT_ROW = WM_APP + 13;
 constexpr UINT WM_APP_CANCEL_ROW = WM_APP + 14;
-constexpr UINT WM_APP_GRIP_END = WM_APP + 17;
 
-struct RowWidget { IniKey key; std::size_t favoriteIndex = 0; bool duplicate = false; std::wstring section; HWND sectionHeader = nullptr; HWND grip = nullptr; HWND label = nullptr; HWND editor = nullptr; HWND remove = nullptr; int sectionTop = 0; int top = 0; int height = 0; };
-struct VisibleFavorite { IniKey key; std::size_t favoriteIndex = 0; std::string rawValue; bool duplicate = false; };
+struct RowWidget { IniKey key; std::size_t favoriteIndex = 0; bool duplicate = false; HWND sectionHeader = nullptr; HWND label = nullptr; HWND editor = nullptr; HWND remove = nullptr; int top = 0; int height = 0; };
 struct AddDialogState { UINT_PTR bufferId = 0; int codePage = CP_ACP; std::vector<IniKey> keys; };
 struct DarkModeColors {
     COLORREF background = 0, softerBackground = 0, hotBackground = 0, pureBackground = 0;
     COLORREF errorBackground = 0, text = 0, darkerText = 0, disabledText = 0;
     COLORREF linkText = 0, edge = 0, hotEdge = 0, disabledEdge = 0;
 };
-struct PanelPalette { COLORREF background = 0, softerBackground = 0, hotBackground = 0, text = 0, mutedText = 0, disabledText = 0, edge = 0; };
+struct PanelPalette { COLORREF background = 0, text = 0, mutedText = 0, disabledText = 0, edge = 0; };
 std::vector<RowWidget> g_rows;
 std::vector<IniKey> g_stalePendingKeys;
 UINT_PTR g_rowsBuffer = 0;
 bool g_rowsNeedRefresh = true;
 HWND g_emptyMessage = nullptr;
 HWND g_title = nullptr, g_actions = nullptr;
-HFONT g_panelFont = nullptr, g_titleFont = nullptr;
+HFONT g_panelFont = nullptr, g_sectionFont = nullptr, g_titleFont = nullptr;
 HBRUSH g_backgroundBrush = nullptr;
-HBRUSH g_hotBrush = nullptr;
-HWND g_hotGrip = nullptr;
 PanelPalette g_palette{};
 int g_contentHeight = 0;
 int g_panelHeaderHeight = 0;
 int g_panelDpi = 96;
+bool g_rowsScrollbarVisible = false;
+bool g_rowsLayoutInProgress = false;
+bool g_rowsLayoutPending = false;
+int g_rowsLastWidth = -1;
+int g_rowsLastHeight = -1;
+int g_rowsLastDpi = 0;
 
 LRESULT CALLBACK RowsWindowProc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK PanelWindowProc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK ComboEditSubclass(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 LRESULT CALLBACK ComboListSubclass(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 LRESULT CALLBACK TextEditSubclass(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
-LRESULT CALLBACK GripSubclass(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 INT_PTR CALLBACK AddFavoriteDialogProc(HWND, UINT, WPARAM, LPARAM);
 void LayoutPanel(HWND window);
-void LayoutRows(HWND window);
+void LayoutRows(HWND window, bool forceRedraw = false);
 void SavePanel();
 
 std::wstring GetText(HWND window) {
@@ -85,8 +87,7 @@ void ApplyFonts() {
         ApplyControlFont(g_emptyMessage, g_panelFont);
     }
     for (auto& row : g_rows) {
-        ApplyControlFont(row.sectionHeader, g_panelFont);
-        ApplyControlFont(row.grip, g_panelFont);
+        ApplyControlFont(row.sectionHeader, g_sectionFont);
         ApplyControlFont(row.label, g_panelFont);
         ApplyControlFont(row.editor, g_panelFont);
         ApplyControlFont(row.remove, g_panelFont);
@@ -98,12 +99,17 @@ void RecreateFonts(HWND window) {
     regular.lfHeight = -MulDiv(9, Dpi(window), 72);
     regular.lfQuality = CLEARTYPE_QUALITY;
     lstrcpynW(regular.lfFaceName, L"Segoe UI", LF_FACESIZE);
+    auto section = regular;
+    section.lfHeight = -MulDiv(10, Dpi(window), 72);
+    section.lfWeight = FW_BOLD;
     auto title = regular;
     title.lfHeight = -MulDiv(11, Dpi(window), 72);
     title.lfWeight = FW_SEMIBOLD;
     const auto nextRegular = CreateFontIndirectW(&regular);
+    const auto nextSection = CreateFontIndirectW(&section);
     const auto nextTitle = CreateFontIndirectW(&title);
     if (nextRegular) { if (g_panelFont) DeleteObject(g_panelFont); g_panelFont = nextRegular; }
+    if (nextSection) { if (g_sectionFont) DeleteObject(g_sectionFont); g_sectionFont = nextSection; }
     if (nextTitle) { if (g_titleFont) DeleteObject(g_titleFont); g_titleFont = nextTitle; }
     ApplyFonts();
 }
@@ -112,31 +118,28 @@ void RefreshPalette() {
     if (darkMode) {
         DarkModeColors colors{};
         if (SendMessageW(g_state.notepad._nppHandle, NPPM_GETDARKMODECOLORS, sizeof(colors), reinterpret_cast<LPARAM>(&colors))) {
-            g_palette = {colors.background, colors.softerBackground, colors.hotBackground, colors.text, colors.darkerText, colors.disabledText, colors.edge};
+            g_palette = {colors.background, colors.text, colors.darkerText, colors.disabledText, colors.edge};
         } else {
-            g_palette = {RGB(32, 32, 32), RGB(40, 40, 40), RGB(55, 55, 55), RGB(240, 240, 240), RGB(180, 180, 180), RGB(130, 130, 130), RGB(75, 75, 75)};
+            g_palette = {RGB(32, 32, 32), RGB(240, 240, 240), RGB(180, 180, 180), RGB(130, 130, 130), RGB(75, 75, 75)};
         }
     } else {
-        g_palette = {GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_3DFACE),
-                     GetSysColor(COLOR_BTNTEXT), GetSysColor(COLOR_GRAYTEXT), GetSysColor(COLOR_GRAYTEXT), GetSysColor(COLOR_3DSHADOW)};
+        g_palette = {GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_BTNTEXT), GetSysColor(COLOR_GRAYTEXT),
+                     GetSysColor(COLOR_GRAYTEXT), GetSysColor(COLOR_3DSHADOW)};
     }
     if (g_backgroundBrush) DeleteObject(g_backgroundBrush);
     g_backgroundBrush = CreateSolidBrush(g_palette.background);
-    if (g_hotBrush) DeleteObject(g_hotBrush);
-    g_hotBrush = CreateSolidBrush(g_palette.hotBackground);
 }
 HBRUSH ColorControl(HWND, HDC dc, HWND control) {
     const auto className = [&] { wchar_t name[32]{}; GetClassNameW(control, name, static_cast<int>(std::size(name))); return std::wstring(name); }();
     const bool staticText = className == L"Static";
-    COLORREF background = control == g_hotGrip ? g_palette.hotBackground : g_palette.background;
+    const COLORREF background = g_palette.background;
     COLORREF foreground = IsWindowEnabled(control) ? g_palette.text : g_palette.disabledText;
     const bool sectionHeading = std::any_of(g_rows.begin(), g_rows.end(), [&](const auto& row) { return row.sectionHeader == control; });
     if (staticText && sectionHeading) foreground = g_palette.mutedText;
-    if (staticText && control != g_hotGrip) SetBkMode(dc, TRANSPARENT);
-    else SetBkColor(dc, background);
+    SetBkMode(dc, OPAQUE);
+    SetBkColor(dc, background);
     SetTextColor(dc, foreground);
-    const auto brush = control == g_hotGrip ? g_hotBrush : g_backgroundBrush;
-    return brush ? brush : reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    return g_backgroundBrush ? g_backgroundBrush : reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
 }
 std::wstring KeyCaption(const IniKey& key, int codePage) {
     return BytesToWide(key.name, codePage);
@@ -182,92 +185,222 @@ void ReconcilePending(const ActiveDocument& document) {
     SetStatus(L"A pending edit was discarded because its live value changed in the document.");
 }
 std::vector<VisibleFavorite> BuildVisibleFavorites(const ActiveDocument* document) {
-    std::vector<VisibleFavorite> result;
-    if (!document || !IsOptiScalerDocument(*document)) return result;
-    const auto entries = optieditor::ParseIniBuffer(document->bytes);
-    for (std::size_t index = 0; index < g_state.favorites.size(); ++index) {
-        std::vector<const IniEntry*> matches;
-        for (const auto& entry : entries) if (optieditor::SameIniKey(entry.key, g_state.favorites[index])) matches.push_back(&entry);
-        if (matches.empty()) continue;
-        result.push_back({g_state.favorites[index], index, matches.size() == 1 ? matches.front()->value : std::string{}, matches.size() > 1});
-    }
-    return result;
+    if (!document || !IsOptiScalerDocument(*document)) return {};
+    return optieditor::BuildVisibleFavorites(document->bytes, g_state.favorites);
 }
 bool IsCombo(HWND editor) {
     wchar_t name[32]{};
     GetClassNameW(editor, name, static_cast<int>(std::size(name)));
     return wcscmp(name, WC_COMBOBOXW) == 0;
 }
+void CollapseComboEditSelection(HWND combo) {
+    COMBOBOXINFO info{}; info.cbSize = sizeof(info);
+    if (!combo || !GetComboBoxInfo(combo, &info) || !info.hwndItem) return;
+    const auto length = std::max(GetWindowTextLengthW(info.hwndItem), 0);
+    SendMessageW(info.hwndItem, EM_SETSEL, static_cast<WPARAM>(length), static_cast<LPARAM>(length));
+}
 void SetEditorText(HWND editor, const std::wstring& value) {
     if (!editor || GetText(editor) == value) return;
+    const bool combo = IsCombo(editor);
+    COMBOBOXINFO info{}; info.cbSize = sizeof(info);
+    if (combo) GetComboBoxInfo(editor, &info);
+    const auto focus = GetFocus();
+    const bool focused = focus == editor || focus == info.hwndItem || (focus && IsChild(editor, focus));
+    DWORD selectionStart = 0, selectionEnd = 0;
+    const bool hasSelection = combo && focused &&
+        SendMessageW(editor, CB_GETEDITSEL, reinterpret_cast<WPARAM>(&selectionStart), reinterpret_cast<LPARAM>(&selectionEnd)) != CB_ERR;
     SetWindowTextW(editor, value.c_str());
-    if (IsCombo(editor)) SendMessageW(editor, CB_SETEDITSEL, 0, MAKELPARAM(-1, 0));
+    if (!combo) return;
+    if (focused && hasSelection) {
+        const auto length = static_cast<DWORD>(std::max(GetWindowTextLengthW(editor), 0));
+        selectionStart = std::min(selectionStart, length);
+        selectionEnd = std::min(selectionEnd, length);
+        SendMessageW(editor, CB_SETEDITSEL, 0, MAKELPARAM(static_cast<WORD>(selectionStart), static_cast<WORD>(selectionEnd)));
+    } else {
+        CollapseComboEditSelection(editor);
+    }
 }
 void DestroyRows() {
-    for (auto& row : g_rows) { if (row.sectionHeader) DestroyWindow(row.sectionHeader); if (row.grip) DestroyWindow(row.grip); if (row.label) DestroyWindow(row.label); if (row.editor) DestroyWindow(row.editor); if (row.remove) DestroyWindow(row.remove); }
+    for (auto& row : g_rows) { if (row.sectionHeader) DestroyWindow(row.sectionHeader); if (row.label) DestroyWindow(row.label); if (row.editor) DestroyWindow(row.editor); if (row.remove) DestroyWindow(row.remove); }
     g_rows.clear();
     if (g_emptyMessage) { DestroyWindow(g_emptyMessage); g_emptyMessage = nullptr; }
 }
-void UpdateScrollRange(HWND window) {
-    RECT client{}; GetClientRect(window, &client);
-    const int totalHeight = g_contentHeight;
-    SCROLLINFO current{}; current.cbSize = sizeof(current); current.fMask = SIF_POS;
-    GetScrollInfo(window, SB_VERT, &current);
-    const int maximum = std::max(totalHeight - static_cast<int>(client.bottom), 0);
-    SCROLLINFO info{}; info.cbSize = sizeof(info); info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    info.nMin = 0; info.nMax = std::max(totalHeight - 1, 0); info.nPage = static_cast<UINT>(std::max(static_cast<int>(client.bottom), 0));
-    info.nPos = std::clamp(current.nPos, 0, maximum);
-    SetScrollInfo(window, SB_VERT, &info, TRUE);
-    ShowScrollBar(window, SB_VERT, totalHeight > client.bottom);
+bool SameWindowRect(HWND parent, HWND child, const RECT& wanted) {
+    RECT current{};
+    if (!GetWindowRect(child, &current)) return false;
+    MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&current), 2);
+    return current.left == wanted.left && current.top == wanted.top &&
+        current.right == wanted.right && current.bottom == wanted.bottom;
 }
-void LayoutRows(HWND window) {
+struct ChildPosition { HWND window = nullptr; RECT rect{}; };
+bool PositionChildren(HWND parent, const std::vector<ChildPosition>& positions) {
+    std::vector<const ChildPosition*> changed;
+    changed.reserve(positions.size());
+    for (const auto& position : positions) {
+        if (!position.window || !IsWindow(position.window)) continue;
+        const bool visible = (GetWindowLongPtrW(position.window, GWL_STYLE) & WS_VISIBLE) != 0;
+        if (!visible || !SameWindowRect(parent, position.window, position.rect)) changed.push_back(&position);
+    }
+    if (changed.empty()) return false;
+
+    constexpr UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOREDRAW | SWP_SHOWWINDOW;
+    auto batch = BeginDeferWindowPos(static_cast<int>(changed.size()));
+    if (batch) {
+        for (const auto* position : changed) {
+            const auto& rect = position->rect;
+            batch = DeferWindowPos(batch, position->window, nullptr, rect.left, rect.top,
+                                   rect.right - rect.left, rect.bottom - rect.top, flags);
+            if (!batch) break;
+        }
+        if (batch && EndDeferWindowPos(batch)) return true;
+    }
+
+    for (const auto* position : changed) {
+        const auto& rect = position->rect;
+        SetWindowPos(position->window, nullptr, rect.left, rect.top, rect.right - rect.left,
+                     rect.bottom - rect.top, flags);
+    }
+    return true;
+}
+int FontTextHeight(HFONT font, HWND window) {
+    const auto dc = GetDC(window);
+    if (!dc) return Scale(18, window);
+    const auto previous = SelectObject(dc, font);
+    TEXTMETRICW metrics{};
+    const auto measured = GetTextMetricsW(dc, &metrics) ? static_cast<int>(metrics.tmHeight) : Scale(18, window);
+    SelectObject(dc, previous);
+    ReleaseDC(window, dc);
+    return std::max(measured, 1);
+}
+int WidestLabelTextWidth(HWND window) {
+    const auto dc = GetDC(window);
+    if (!dc) return Scale(96, window);
+    const auto previous = SelectObject(dc, g_panelFont);
+    int widest = 0;
+    for (const auto& row : g_rows) {
+        const auto text = GetText(row.label);
+        SIZE size{};
+        if (GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size)) widest = std::max(widest, static_cast<int>(size.cx));
+    }
+    SelectObject(dc, previous);
+    ReleaseDC(window, dc);
+    return std::max(widest + Scale(4, window), Scale(96, window));
+}
+int EditorVisibleHeight(HWND editor, HWND window, int regularTextHeight) {
+    if (IsCombo(editor)) {
+        COMBOBOXINFO info{}; info.cbSize = sizeof(info);
+        if (GetComboBoxInfo(editor, &info)) {
+            const int itemHeight = info.rcItem.bottom - info.rcItem.top;
+            if (itemHeight > 0) return std::max(itemHeight + Scale(2, window), regularTextHeight + Scale(4, window));
+        }
+    }
+    RECT bounds{};
+    const int actualHeight = GetWindowRect(editor, &bounds) ? bounds.bottom - bounds.top : 0;
+    return std::max(actualHeight, regularTextHeight + Scale(6, window));
+}
+int RemoveButtonHeight(HWND button, HWND window, int regularTextHeight) {
+    RECT bounds{};
+    const int actualHeight = GetWindowRect(button, &bounds) ? bounds.bottom - bounds.top : 0;
+    return std::max(actualHeight, regularTextHeight + Scale(6, window));
+}
+void UpdateScrollRange(HWND window, int totalHeight, int pageHeight) {
+    SCROLLINFO current{}; current.cbSize = sizeof(current); current.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    GetScrollInfo(window, SB_VERT, &current);
+    const int maximum = std::max(totalHeight - pageHeight, 0);
+    SCROLLINFO info{}; info.cbSize = sizeof(info); info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    info.nMin = 0;
+    info.nMax = std::max(totalHeight - 1, 0);
+    info.nPage = static_cast<UINT>(std::max(pageHeight, 0));
+    info.nPos = std::clamp(current.nPos, 0, maximum);
+    if (current.nMin != info.nMin || current.nMax != info.nMax || current.nPage != info.nPage || current.nPos != info.nPos)
+        SetScrollInfo(window, SB_VERT, &info, TRUE);
+}
+void LayoutRowsPass(HWND window, bool& changed) {
     RECT client{}; GetClientRect(window, &client);
-    const int width = std::max(static_cast<int>(client.right), Scale(180, window));
-    const int margin = Scale(7, window), gripWidth = Scale(22, window), removeWidth = Scale(26, window);
-    const bool compact = width >= Scale(440, window);
-    const int headerHeight = Scale(23, window), rowHeight = Scale(compact ? 42 : 58, window);
-    int y = Scale(5, window);
-    std::wstring previousSection;
-    for (auto& row : g_rows) {
-        const auto& section = row.section;
-        const bool newSection = previousSection.empty() || CompareStringOrdinal(previousSection.c_str(), static_cast<int>(previousSection.size()), section.c_str(), static_cast<int>(section.size()), TRUE) != CSTR_EQUAL;
-        if (newSection) {
-            row.sectionTop = y;
-            y += headerHeight;
-        }
-        row.top = y;
-        row.height = rowHeight;
-        y += rowHeight;
-        previousSection = section;
+    const int scrollWidth = GetSystemMetricsForDpi(SM_CXVSCROLL, static_cast<UINT>(Dpi(window)));
+    const int fullWidth = std::max(static_cast<int>(client.right) + (g_rowsScrollbarVisible ? scrollWidth : 0), 1);
+
+    PanelLayoutParameters parameters;
+    parameters.width = fullWidth;
+    parameters.initialY = Scale(5, window);
+    parameters.margin = Scale(7, window);
+    parameters.minimumLabelWidth = Scale(96, window);
+    parameters.maximumLabelWidth = Scale(210, window);
+    parameters.minimumEditorWidth = Scale(116, window);
+    parameters.labelEditorGap = Scale(10, window);
+    parameters.editorRemoveGap = Scale(8, window);
+    parameters.removeWidth = Scale(26, window);
+    parameters.headerHeight = FontTextHeight(g_sectionFont, window) + Scale(8, window);
+    parameters.headerGap = Scale(4, window);
+    parameters.rowPadding = Scale(6, window);
+    parameters.stackedGap = Scale(5, window);
+    parameters.bottomPadding = Scale(8, window);
+    parameters.rows.reserve(g_rows.size());
+    const int regularTextHeight = FontTextHeight(g_panelFont, window);
+    const int widestLabelWidth = WidestLabelTextWidth(window);
+    for (const auto& row : g_rows) {
+        const int editorVisibleHeight = EditorVisibleHeight(row.editor, window, regularTextHeight);
+        parameters.rows.push_back({widestLabelWidth, regularTextHeight + Scale(2, window), editorVisibleHeight,
+                                   IsCombo(row.editor) ? Scale(220, window) : editorVisibleHeight,
+                                   RemoveButtonHeight(row.remove, window, regularTextHeight), row.sectionHeader != nullptr});
     }
-    g_contentHeight = y + Scale(8, window);
-    UpdateScrollRange(window);
+
+    auto layout = CalculatePanelLayout(parameters);
+    const bool needScrollbar = layout.contentHeight > client.bottom;
+    if (needScrollbar) {
+        parameters.width = std::max(fullWidth - scrollWidth, 1);
+        layout = CalculatePanelLayout(parameters);
+    }
+    if (needScrollbar != g_rowsScrollbarVisible) {
+        g_rowsScrollbarVisible = needScrollbar;
+        ShowScrollBar(window, SB_VERT, needScrollbar);
+        changed = true;
+    }
+    g_contentHeight = layout.contentHeight;
+    UpdateScrollRange(window, g_contentHeight, static_cast<int>(client.bottom));
     SCROLLINFO scroll{}; scroll.cbSize = sizeof(scroll); scroll.fMask = SIF_POS; GetScrollInfo(window, SB_VERT, &scroll);
-    for (auto& row : g_rows) {
-        const int rowY = row.top - scroll.nPos;
-        const int removeX = width - margin - removeWidth;
-        if (row.sectionHeader) MoveWindow(row.sectionHeader, margin, row.sectionTop - scroll.nPos, std::max(width - margin * 2, 1), headerHeight, TRUE);
-        if (compact) {
-            const int labelX = margin + gripWidth + Scale(4, window);
-            const int available = std::max(removeX - labelX - Scale(12, window), Scale(100, window));
-            const int labelWidth = std::clamp(available * 44 / 100, Scale(100, window), Scale(210, window));
-            MoveWindow(row.grip, margin, rowY + Scale(8, window), gripWidth, Scale(24, window), TRUE);
-            MoveWindow(row.label, labelX, rowY + Scale(11, window), labelWidth, Scale(22, window), TRUE);
-            MoveWindow(row.editor, labelX + labelWidth + Scale(8, window), rowY + Scale(6, window),
-                       std::max(removeX - (labelX + labelWidth + Scale(14, window)), Scale(80, window)),
-                       IsCombo(row.editor) ? Scale(220, window) : Scale(28, window), TRUE);
-        } else {
-            const int labelX = margin + gripWidth + Scale(4, window);
-            MoveWindow(row.grip, margin, rowY + Scale(1, window), gripWidth, Scale(22, window), TRUE);
-            MoveWindow(row.label, labelX, rowY + Scale(1, window), std::max(removeX - labelX - Scale(8, window), Scale(80, window)), Scale(20, window), TRUE);
-            MoveWindow(row.remove, removeX, rowY, removeWidth, Scale(22, window), TRUE);
-            MoveWindow(row.editor, labelX, rowY + Scale(24, window), std::max(width - labelX - margin, Scale(100, window)),
-                       IsCombo(row.editor) ? Scale(220, window) : Scale(28, window), TRUE);
-        }
-        if (compact) MoveWindow(row.remove, removeX, rowY + Scale(8, window), removeWidth, Scale(24, window), TRUE);
+
+    std::vector<ChildPosition> positions;
+    positions.reserve(g_rows.size() * 4 + (g_emptyMessage ? 1 : 0));
+    const auto addPosition = [&](HWND child, const PanelControlRect& rect, int scrollOffset = 0) {
+        if (!child) return;
+        positions.push_back({child, {rect.x, rect.y - scrollOffset, rect.x + rect.width, rect.y - scrollOffset + rect.height}});
+    };
+    for (std::size_t i = 0; i < g_rows.size(); ++i) {
+        auto& row = g_rows[i];
+        const auto& geometry = layout.rows[i];
+        row.top = geometry.top;
+        row.height = geometry.height;
+        if (geometry.hasSectionHeader) addPosition(row.sectionHeader, geometry.sectionHeader, scroll.nPos);
+        addPosition(row.label, geometry.label, scroll.nPos);
+        addPosition(row.editor, geometry.editor, scroll.nPos);
+        addPosition(row.remove, geometry.remove, scroll.nPos);
     }
-    if (g_emptyMessage) MoveWindow(g_emptyMessage, margin, margin - scroll.nPos, std::max(width - margin * 2, 1), Scale(42, window), TRUE);
-    InvalidateRect(window, nullptr, TRUE);
+    if (g_emptyMessage) {
+        const PanelControlRect empty{Scale(7, window), Scale(7, window), std::max(static_cast<int>(client.right) - Scale(14, window), 1), Scale(42, window)};
+        addPosition(g_emptyMessage, empty, scroll.nPos);
+    }
+    changed = PositionChildren(window, positions) || changed;
+}
+void LayoutRows(HWND window, bool forceRedraw) {
+    if (!window || !IsWindow(window)) return;
+    if (g_rowsLayoutInProgress) { g_rowsLayoutPending = true; return; }
+    RECT currentClient{}; GetClientRect(window, &currentClient);
+    const int currentDpi = Dpi(window);
+    if (!forceRedraw && static_cast<int>(currentClient.right) == g_rowsLastWidth &&
+        static_cast<int>(currentClient.bottom) == g_rowsLastHeight && currentDpi == g_rowsLastDpi) return;
+    g_rowsLayoutInProgress = true;
+    bool changed = forceRedraw;
+    do {
+        g_rowsLayoutPending = false;
+        LayoutRowsPass(window, changed);
+    } while (g_rowsLayoutPending);
+    g_rowsLayoutInProgress = false;
+    GetClientRect(window, &currentClient);
+    g_rowsLastWidth = static_cast<int>(currentClient.right);
+    g_rowsLastHeight = static_cast<int>(currentClient.bottom);
+    g_rowsLastDpi = Dpi(window);
+    if (changed) RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 void CreateRows(HWND window, const std::vector<VisibleFavorite>& favorites, const ActiveDocument* document) {
     g_state.rebuilding = true;
@@ -275,36 +408,36 @@ void CreateRows(HWND window, const std::vector<VisibleFavorite>& favorites, cons
     SCROLLINFO reset{}; reset.cbSize = sizeof(reset); reset.fMask = SIF_POS; reset.nPos = 0; SetScrollInfo(window, SB_VERT, &reset, TRUE);
     if (favorites.empty()) {
         const wchar_t* message = document && IsOptiScalerDocument(*document) ? L"No saved favorites are present in this document." : L"Open OptiScaler.ini to view its saved favorites.";
-        g_emptyMessage = CreateWindowExW(0, L"STATIC", message, WS_CHILD | WS_VISIBLE | SS_LEFT, 8, 8, 310, 42, window, nullptr, g_module, nullptr);
+        g_emptyMessage = CreateWindowExW(0, L"STATIC", message, WS_CHILD | SS_LEFT, 8, 8, 310, 42, window, nullptr, g_module, nullptr);
         ApplyControlFont(g_emptyMessage, g_panelFont);
         g_state.rebuilding = false;
-        LayoutRows(window); return;
+        LayoutRows(window, true); return;
     }
     std::wstring previousSection;
     for (std::size_t i = 0; i < favorites.size(); ++i) {
         const auto& favorite = favorites[i];
-        RowWidget row{favorite.key, favorite.favoriteIndex, favorite.duplicate};
-        const int gripId = kGripBase + static_cast<int>(i), editorId = kEditorBase + static_cast<int>(i), removeId = kRemoveBase + static_cast<int>(i);
+        RowWidget row;
+        row.key = favorite.key;
+        row.favoriteIndex = favorite.favoriteIndex;
+        row.duplicate = favorite.duplicate;
+        const int editorId = kEditorBase + static_cast<int>(i), removeId = kRemoveBase + static_cast<int>(i);
         const auto section = BytesToWide(favorite.key.section, document ? document->codePage : CP_UTF8);
-        row.section = section;
         const bool newSection = previousSection.empty() || CompareStringOrdinal(previousSection.c_str(), static_cast<int>(previousSection.size()), section.c_str(), static_cast<int>(section.size()), TRUE) != CSTR_EQUAL;
         if (newSection) {
-            row.sectionHeader = CreateWindowExW(0, L"STATIC", section.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT, 8, 0, 220, 22, window, nullptr, g_module, nullptr);
-            ApplyControlFont(row.sectionHeader, g_panelFont);
+            row.sectionHeader = CreateWindowExW(0, L"STATIC", section.c_str(), WS_CHILD | SS_LEFT | SS_ENDELLIPSIS, 8, 0, 220, 22, window, nullptr, g_module, nullptr);
+            ApplyControlFont(row.sectionHeader, g_sectionFont);
         }
-        row.grip = CreateWindowExW(0, L"STATIC", L"≡", WS_CHILD | WS_VISIBLE | SS_CENTER | SS_NOTIFY, 4, 0, 22, 22, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(gripId)), g_module, nullptr);
-        if (row.grip) SetWindowSubclass(row.grip, GripSubclass, static_cast<UINT_PTR>(gripId), static_cast<DWORD_PTR>(row.favoriteIndex));
         auto caption = KeyCaption(favorite.key, document ? document->codePage : CP_UTF8);
         if (favorite.duplicate) caption += L"  (duplicate; read only)";
-        row.label = CreateWindowExW(0, L"STATIC", caption.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS, 30, 0, 240, 22, window, nullptr, g_module, nullptr);
-        row.remove = CreateWindowExW(0, L"BUTTON", L"×", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 24, 22, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(removeId)), g_module, nullptr);
+        row.label = CreateWindowExW(0, L"STATIC", caption.c_str(), WS_CHILD | SS_LEFT | SS_ENDELLIPSIS, 30, 0, 240, 22, window, nullptr, g_module, nullptr);
+        row.remove = CreateWindowExW(0, L"BUTTON", L"×", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, Scale(26, window), Scale(24, window), window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(removeId)), g_module, nullptr);
         std::wstring value;
         if (const auto* pending = FindPendingConst(favorite.key)) value = pending->value;
         else if (!favorite.duplicate && document) value = BytesToWide(favorite.rawValue, document->codePage);
         const auto* setting = FindSchemaSetting(favorite.key.section, favorite.key.name);
         const auto options = OptionsFor(setting);
         const bool combo = setting && (setting->supportsAuto || setting->valueType == "boolean" || setting->valueType == "enum" || !options.empty());
-        const DWORD editorStyle = WS_CHILD | WS_VISIBLE | WS_TABSTOP | (combo ? CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL : ES_AUTOHSCROLL | WS_BORDER);
+        const DWORD editorStyle = WS_CHILD | WS_TABSTOP | (combo ? CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL : ES_AUTOHSCROLL | WS_BORDER);
         row.editor = CreateWindowExW(WS_EX_CLIENTEDGE, combo ? WC_COMBOBOXW : L"EDIT", L"", editorStyle, 30, 0, 250, Scale(combo ? 220 : 28, window),
                                      window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(editorId)), g_module, nullptr);
         if (row.editor) {
@@ -314,7 +447,7 @@ void CreateRows(HWND window, const std::vector<VisibleFavorite>& favorites, cons
                 for (const auto& option : options) { const auto wide = BytesToWide(option, CP_UTF8); SendMessageW(row.editor, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide.c_str())); }
                 const auto itemCount = static_cast<int>(SendMessageW(row.editor, CB_GETCOUNT, 0, 0));
                 if (itemCount > 0) SendMessageW(row.editor, CB_SETMINVISIBLE, static_cast<WPARAM>(std::min(itemCount, 8)), 0);
-                COMBOBOXINFO comboInfo{sizeof(comboInfo)};
+                COMBOBOXINFO comboInfo{}; comboInfo.cbSize = sizeof(comboInfo);
                 if (GetComboBoxInfo(row.editor, &comboInfo)) {
                     if (comboInfo.hwndItem) SetWindowSubclass(comboInfo.hwndItem, ComboEditSubclass, static_cast<UINT_PTR>(editorId), static_cast<DWORD_PTR>(editorId));
                     if (comboInfo.hwndList) SetWindowSubclass(comboInfo.hwndList, ComboListSubclass, static_cast<UINT_PTR>(editorId), static_cast<DWORD_PTR>(editorId));
@@ -333,7 +466,7 @@ void CreateRows(HWND window, const std::vector<VisibleFavorite>& favorites, cons
     }
     g_state.rebuilding = false;
     ApplyFonts();
-    LayoutRows(window);
+    LayoutRows(window, true);
 }
 bool SameVisibleRows(const std::vector<VisibleFavorite>& favorites) {
     if (favorites.empty()) return g_rows.empty() && g_emptyMessage != nullptr;
@@ -739,6 +872,14 @@ void OpenAddFavoriteDialog() {
     DialogBoxParamW(g_module, MAKEINTRESOURCEW(IDD_ADD_FAVORITE), g_state.panel, AddFavoriteDialogProc, reinterpret_cast<LPARAM>(&state));
 }
 LRESULT CALLBACK ComboEditSubclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR controlId) {
+    if (message == WM_KILLFOCUS) {
+        const auto index = static_cast<std::size_t>(static_cast<int>(controlId) - kEditorBase);
+        const auto combo = index < g_rows.size() ? g_rows[index].editor : nullptr;
+        COMBOBOXINFO info{}; info.cbSize = sizeof(info);
+        if (combo && GetComboBoxInfo(combo, &info) && info.hwndItem == window &&
+            reinterpret_cast<HWND>(wParam) != info.hwndList && reinterpret_cast<HWND>(wParam) != window)
+            CollapseComboEditSelection(combo);
+    }
     if (message == WM_KEYDOWN && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
         const auto index = static_cast<std::size_t>(static_cast<int>(controlId) - kEditorBase);
         const auto combo = index < g_rows.size() ? g_rows[index].editor : nullptr;
@@ -771,33 +912,17 @@ LRESULT CALLBACK TextEditSubclass(HWND window, UINT message, WPARAM wParam, LPAR
     if (message == WM_NCDESTROY) RemoveWindowSubclass(window, TextEditSubclass, static_cast<UINT_PTR>(controlId));
     return DefSubclassProc(window, message, wParam, lParam);
 }
-LRESULT CALLBACK GripSubclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR favoriteIndex) {
-    const auto rows = GetParent(window);
-    if (message == WM_MOUSEMOVE) {
-        if (g_hotGrip != window) { g_hotGrip = window; InvalidateRect(window, nullptr, TRUE); }
-        TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, HOVER_DEFAULT}; TrackMouseEvent(&track);
-        return DefSubclassProc(window, message, wParam, lParam);
-    }
-    if (message == WM_MOUSELEAVE) {
-        if (g_hotGrip == window) { g_hotGrip = nullptr; InvalidateRect(window, nullptr, TRUE); }
-        return 0;
-    }
-    if (message == WM_LBUTTONDOWN) { SetCapture(window); return 0; }
-    if (message == WM_LBUTTONUP && GetCapture() == window) {
-        POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}; MapWindowPoints(window, rows, &point, 1);
-        ReleaseCapture(); SendMessageW(rows, WM_APP_GRIP_END, static_cast<WPARAM>(favoriteIndex), point.y); return 0;
-    }
-    if (message == WM_NCDESTROY) {
-        if (g_hotGrip == window) g_hotGrip = nullptr;
-        RemoveWindowSubclass(window, GripSubclass, static_cast<UINT_PTR>(favoriteIndex));
-    }
-    return DefSubclassProc(window, message, wParam, lParam);
-}
 LRESULT CALLBACK RowsWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
+    case WM_CREATE:
+        ShowScrollBar(window, SB_VERT, FALSE);
+        g_rowsScrollbarVisible = false;
+        return 0;
     case WM_SIZE: if (Dpi(window) != g_panelDpi) RecreateFonts(window); LayoutRows(window); return 0;
-    case WM_DPICHANGED: RecreateFonts(window); LayoutPanel(GetParent(window)); LayoutRows(window); return 0;
-    case WM_DPICHANGED_AFTERPARENT: RecreateFonts(window); LayoutPanel(GetParent(window)); LayoutRows(window); return 0;
+    case WM_DPICHANGED:
+    case WM_DPICHANGED_AFTERPARENT:
+        if (Dpi(window) != g_panelDpi) RecreateFonts(window);
+        LayoutPanel(GetParent(window)); LayoutRows(window, true); return 0;
     case WM_ERASEBKGND: {
         RECT client{}; GetClientRect(window, &client); FillRect(reinterpret_cast<HDC>(wParam), &client, g_backgroundBrush); return 1;
     }
@@ -834,26 +959,10 @@ LRESULT CALLBACK RowsWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
         }
         const auto maximum = std::max(info.nMax - static_cast<int>(info.nPage) + 1, 0);
         info.nPos = std::clamp(info.nPos, 0, maximum); SetScrollInfo(window, SB_VERT, &info, TRUE);
-        ScrollWindowEx(window, 0, previous - info.nPos, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN | SW_INVALIDATE); return 0;
+        ScrollWindowEx(window, 0, previous - info.nPos, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE); return 0;
     }
     case WM_MOUSEWHEEL:
         SendMessageW(window, WM_VSCROLL, MAKEWPARAM(GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? SB_LINEUP : SB_LINEDOWN, 0), 0); return 0;
-    case WM_APP_GRIP_END: {
-        const auto from = static_cast<std::size_t>(wParam);
-        if (from >= g_state.favorites.size() || g_rows.empty()) return 0;
-        SCROLLINFO info{}; info.cbSize = sizeof(info); info.fMask = SIF_POS; GetScrollInfo(window, SB_VERT, &info);
-        const int logicalY = static_cast<int>(lParam) + info.nPos;
-        std::size_t targetRow = 0;
-        int distance = INT_MAX;
-        for (std::size_t i = 0; i < g_rows.size(); ++i) {
-            const int center = g_rows[i].top + g_rows[i].height / 2;
-            if (std::abs(logicalY - center) < distance) { targetRow = i; distance = std::abs(logicalY - center); }
-        }
-        if (optieditor::MoveFavorite(g_state.favorites, from, g_rows[targetRow].favoriteIndex)) {
-            PersistFavorites(); SetStatus(L"Favorites reordered; the document was not changed."); RefreshPanel();
-        }
-        return 0;
-    }
     case WM_COMMAND: {
         const auto id = LOWORD(wParam), code = HIWORD(wParam);
         if (id >= kEditorBase && id < kRemoveBase) {
@@ -865,7 +974,7 @@ LRESULT CALLBACK RowsWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
             if (code == EN_CHANGE || code == CBN_EDITCHANGE) { StageRow(index); return 0; }
             return 0;
         }
-        if (id >= kRemoveBase && id < kGripBase && code == BN_CLICKED) { RemoveFavoriteAt(id - kRemoveBase); return 0; }
+        if (id >= kRemoveBase && id < kRemoveBase + static_cast<int>(g_rows.size()) && code == BN_CLICKED) { RemoveFavoriteAt(id - kRemoveBase); return 0; }
         return 0;
     }
     case WM_APP_COMMIT_ROW: {
@@ -904,10 +1013,15 @@ void LayoutPanel(HWND window) {
     RECT client{}; GetClientRect(window, &client);
     const int width = std::max(static_cast<int>(client.right), 1), margin = Scale(8, window);
     const int buttonHeight = Scale(28, window), titleHeight = Scale(32, window), saveWidth = Scale(72, window);
-    MoveWindow(g_title, margin, margin, std::max(width - margin * 3 - saveWidth, Scale(80, window)), titleHeight, TRUE);
-    MoveWindow(g_state.saveButton, std::max(width - margin - saveWidth, 0), margin, saveWidth, buttonHeight, TRUE);
+    std::vector<ChildPosition> positions;
+    positions.reserve(5);
+    const auto addPosition = [&](HWND child, int x, int y, int childWidth, int childHeight) {
+        if (child) positions.push_back({child, {x, y, x + childWidth, y + childHeight}});
+    };
+    addPosition(g_title, margin, margin, std::max(width - margin * 3 - saveWidth, Scale(80, window)), titleHeight);
+    addPosition(g_state.saveButton, std::max(width - margin - saveWidth, 0), margin, saveWidth, buttonHeight);
     const int actionsY = margin + titleHeight + Scale(2, window);
-    MoveWindow(g_actions, margin, actionsY, Scale(104, window), buttonHeight, TRUE);
+    addPosition(g_actions, margin, actionsY, Scale(104, window), buttonHeight);
     const int statusY = actionsY + buttonHeight + Scale(5, window);
     const int statusWidth = std::max(width - margin * 2, 1);
     int statusHeight = Scale(22, window);
@@ -921,9 +1035,11 @@ void LayoutPanel(HWND window) {
             statusHeight = std::max(statusHeight, static_cast<int>(measure.bottom) + Scale(4, window));
         }
     }
-    MoveWindow(g_state.status, margin, statusY, statusWidth, statusHeight, TRUE);
+    addPosition(g_state.status, margin, statusY, statusWidth, statusHeight);
     g_panelHeaderHeight = statusY + statusHeight + Scale(7, window);
-    MoveWindow(g_state.rows, 0, g_panelHeaderHeight, width, std::max(static_cast<int>(client.bottom) - g_panelHeaderHeight, 0), TRUE);
+    addPosition(g_state.rows, 0, g_panelHeaderHeight, width, std::max(static_cast<int>(client.bottom) - g_panelHeaderHeight, 0));
+    if (PositionChildren(window, positions))
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     const auto document = GetActiveDocument();
     EnableWindow(g_state.saveButton, document && IsOptiScalerDocument(*document) && document->bufferId == g_state.activeBuffer && !document->readOnly);
 }
@@ -946,7 +1062,9 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
     }
     case WM_SIZE: if (Dpi(window) != g_panelDpi) RecreateFonts(window); LayoutPanel(window); return 0;
     case WM_DPICHANGED:
-    case WM_DPICHANGED_AFTERPARENT: RecreateFonts(window); LayoutPanel(window); if (g_state.rows) LayoutRows(g_state.rows); return 0;
+    case WM_DPICHANGED_AFTERPARENT:
+        if (Dpi(window) != g_panelDpi) RecreateFonts(window);
+        LayoutPanel(window); if (g_state.rows) LayoutRows(g_state.rows, true); return 0;
     case WM_ERASEBKGND: {
         RECT client{}; GetClientRect(window, &client); FillRect(reinterpret_cast<HDC>(wParam), &client, g_backgroundBrush); return 1;
     }
@@ -969,9 +1087,9 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     case WM_DESTROY:
         if (g_panelFont) { DeleteObject(g_panelFont); g_panelFont = nullptr; }
+        if (g_sectionFont) { DeleteObject(g_sectionFont); g_sectionFont = nullptr; }
         if (g_titleFont) { DeleteObject(g_titleFont); g_titleFont = nullptr; }
         if (g_backgroundBrush) { DeleteObject(g_backgroundBrush); g_backgroundBrush = nullptr; }
-        if (g_hotBrush) { DeleteObject(g_hotBrush); g_hotBrush = nullptr; }
         return 0;
     default: return DefWindowProcW(window, message, wParam, lParam);
     }
