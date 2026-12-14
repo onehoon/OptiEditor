@@ -39,7 +39,7 @@ if(WIN32)
         src/OptiEditor.rc
     )
     target_include_directories(OptiEditor PRIVATE include vendor/notepadpp "${SCHEMA_GENERATED_DIR}")
-    target_compile_definitions(OptiEditor PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0601)
+    target_compile_definitions(OptiEditor PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0601)
     target_link_libraries(OptiEditor PRIVATE OptiEditorCore comctl32 user32 gdi32 shell32)
     if(MINGW)
         target_link_options(OptiEditor PRIVATE -static -static-libgcc -static-libstdc++)

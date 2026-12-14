@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +19,8 @@ struct SchemaSetting {
     std::optional<double> minimum;
     std::optional<double> maximum;
     std::vector<std::string> options;
+    std::optional<std::int64_t> minimumInteger;
+    std::optional<std::int64_t> maximumInteger;
 };
 
 const std::vector<SchemaSetting>& V10Schema();

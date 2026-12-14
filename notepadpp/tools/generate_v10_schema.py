@@ -30,8 +30,20 @@ def main() -> None:
         "    static const std::vector<SchemaSetting> settings = {",
     ]
     for item in settings:
-        minimum = "std::nullopt" if item["minimum"] is None else f"std::optional<double>{{{item['minimum']!r}}}"
-        maximum = "std::nullopt" if item["maximum"] is None else f"std::optional<double>{{{item['maximum']!r}}}"
+        minimum = "std::nullopt" if item["minimum"] is None else f"std::optional<double>{{{float(item['minimum'])!r}}}"
+        maximum = "std::nullopt" if item["maximum"] is None else f"std::optional<double>{{{float(item['maximum'])!r}}}"
+        minimum_integer = "std::nullopt"
+        maximum_integer = "std::nullopt"
+        if item["valueType"] == "integer":
+            for key, target in (("minimum", "minimum_integer"), ("maximum", "maximum_integer")):
+                value = item[key]
+                if value is not None:
+                    if isinstance(value, bool) or int(value) != value:
+                        raise SystemExit(f"Expected an integer {key} for {item['id']}.")
+                    if target == "minimum_integer":
+                        minimum_integer = f"std::optional<std::int64_t>{{{int(value)}}}"
+                    else:
+                        maximum_integer = f"std::optional<std::int64_t>{{{int(value)}}}"
         options = ", ".join(cpp_string(option["value"]) for option in item["options"])
         lines.append(
             "        {" + ", ".join((
@@ -39,7 +51,7 @@ def main() -> None:
                 cpp_string(item["valueType"]), cpp_string(item["defaultValue"]),
                 cpp_string(item["input"]), cpp_string(item["optionsMode"]),
                 "true" if item["supportsAuto"] else "false", minimum, maximum,
-                "{" + options + "}",
+                "{" + options + "}", minimum_integer, maximum_integer,
             )) + "},"
         )
     lines.extend(["    };", "    return settings;", "}", "}", ""])

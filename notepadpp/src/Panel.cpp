@@ -446,15 +446,15 @@ LRESULT CALLBACK PanelWindowProc(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_NCCREATE: g_state.panel = window; return DefWindowProcW(window, message, wParam, lParam);
     case WM_CREATE: {
         const DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON;
-        CreateWindowExW(0, L"BUTTON", L"Add keys…", style, 8, 8, 92, 25, window, reinterpret_cast<HMENU>(kAddKeys), g_module, nullptr);
-        CreateWindowExW(0, L"BUTTON", L"Add current", style, 104, 8, 98, 25, window, reinterpret_cast<HMENU>(kAddCurrent), g_module, nullptr);
-        CreateWindowExW(0, L"BUTTON", L"Restore defaults", style, 206, 8, 124, 25, window, reinterpret_cast<HMENU>(kRestore), g_module, nullptr);
-        CreateWindowExW(0, L"BUTTON", L"Apply changes", style, 8, 39, 108, 25, window, reinterpret_cast<HMENU>(kApply), g_module, nullptr);
+        CreateWindowExW(0, L"BUTTON", L"Add keys…", style, 8, 8, 92, 25, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kAddKeys)), g_module, nullptr);
+        CreateWindowExW(0, L"BUTTON", L"Add current", style, 104, 8, 98, 25, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kAddCurrent)), g_module, nullptr);
+        CreateWindowExW(0, L"BUTTON", L"Restore defaults", style, 206, 8, 124, 25, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRestore)), g_module, nullptr);
+        CreateWindowExW(0, L"BUTTON", L"Apply changes", style, 8, 39, 108, 25, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApply)), g_module, nullptr);
         g_state.status = CreateWindowExW(0, L"STATIC", g_state.statusText.empty() ? L"Live values update as the document changes." : g_state.statusText.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT,
-                                        122, 40, 220, 28, window, reinterpret_cast<HMENU>(kStatus), g_module, nullptr);
+                                        122, 40, 220, 28, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kStatus)), g_module, nullptr);
         if (g_state.status) SendMessageW(g_state.status, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         g_state.rows = CreateWindowExW(0, kRowsClass, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
-                                       0, kTopHeight, 340, 300, window, reinterpret_cast<HMENU>(kRows), g_module, nullptr);
+                                       0, kTopHeight, 340, 300, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRows)), g_module, nullptr);
         if (!g_state.status || !g_state.rows) return -1;
         LayoutPanel(window); return 0;
     }

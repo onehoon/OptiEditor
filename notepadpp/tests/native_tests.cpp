@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -80,6 +81,13 @@ void TestSeedAndSchema() {
     CHECK(optieditor::ValidateSettingValue(scale, "1.25"));
     CHECK(!optieditor::ValidateSettingValue(scale, "2.1"));
     CHECK(!optieditor::ValidateSettingValue(scale, "NaN"));
+    const auto* integer = optieditor::FindSchemaSetting("FrameGen", "RectLeft");
+    CHECK(integer != nullptr);
+    CHECK(integer->valueType == "integer");
+    CHECK(integer->minimumInteger == std::numeric_limits<std::int32_t>::min());
+    CHECK(integer->maximumInteger == std::numeric_limits<std::int32_t>::max());
+    CHECK(optieditor::ValidateSettingValue(integer, "2147483647"));
+    CHECK(!optieditor::ValidateSettingValue(integer, "2147483648"));
     const auto* numericShortcut = optieditor::FindSchemaSetting("Menu", "ShortcutKey");
     CHECK(numericShortcut != nullptr);
     CHECK(optieditor::ValidateSettingValue(numericShortcut, "auto"));

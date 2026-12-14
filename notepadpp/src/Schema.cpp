@@ -24,7 +24,7 @@ bool EqualInsensitive(std::string_view left, std::string_view right) {
 bool IsHexDigit(char value) {
     return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') || (value >= 'A' && value <= 'F');
 }
-bool ValidateInteger(std::string_view value, long double& numeric) {
+bool ValidateInteger(std::string_view value, std::int64_t& numeric) {
     if (value.empty()) return false;
     if (value.size() > 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) {
         std::uint32_t parsed = 0;
@@ -32,7 +32,7 @@ bool ValidateInteger(std::string_view value, long double& numeric) {
         const auto last = value.data() + value.size();
         const auto result = std::from_chars(first, last, parsed, 16);
         if (result.ec != std::errc{} || result.ptr != last) return false;
-        numeric = parsed;
+        numeric = static_cast<std::int64_t>(parsed);
         return true;
     }
     std::int64_t parsed = 0;
@@ -41,7 +41,7 @@ bool ValidateInteger(std::string_view value, long double& numeric) {
     numeric = parsed;
     return true;
 }
-bool ValidateDouble(std::string_view value, long double& numeric) {
+bool ValidateDouble(std::string_view value, double& numeric) {
     if (value.empty()) return false;
     std::string owned(value);
     char* end = nullptr;
@@ -112,10 +112,16 @@ bool ValidateSettingValue(const SchemaSetting* setting, std::string_view value, 
         return fail("Select a supported option.");
     }
     if (IsShortcutSetting(*setting)) return ValidateShortcut(value) || fail("Enter auto, -1, a decimal virtual key, or 0xNN.");
-    if (setting->valueType == "integer" || setting->valueType == "double") {
-        long double numeric = 0;
-        const auto valid = setting->valueType == "integer" ? ValidateInteger(value, numeric) : ValidateDouble(value, numeric);
-        if (!valid) return fail(setting->valueType == "integer" ? "Enter a valid integer." : "Enter a finite number.");
+    if (setting->valueType == "integer") {
+        std::int64_t numeric = 0;
+        if (!ValidateInteger(value, numeric)) return fail("Enter a valid integer.");
+        if (setting->minimumInteger && numeric < *setting->minimumInteger) return fail("The value is below the schema minimum.");
+        if (setting->maximumInteger && numeric > *setting->maximumInteger) return fail("The value is above the schema maximum.");
+        return true;
+    }
+    if (setting->valueType == "double") {
+        double numeric = 0;
+        if (!ValidateDouble(value, numeric)) return fail("Enter a finite number.");
         if (setting->minimum && numeric < *setting->minimum) return fail("The value is below the schema minimum.");
         if (setting->maximum && numeric > *setting->maximum) return fail("The value is above the schema maximum.");
         return true;
