@@ -141,6 +141,9 @@ HBRUSH ColorControl(HWND, HDC dc, HWND control) {
 std::wstring KeyCaption(const IniKey& key, int codePage) {
     return BytesToWide(key.name, codePage);
 }
+std::wstring QualifiedKeyCaption(const IniKey& key, int codePage) {
+    return L"[" + BytesToWide(key.section, codePage) + L"] " + BytesToWide(key.name, codePage);
+}
 std::vector<std::string> OptionsFor(const SchemaSetting* setting) {
     if (!setting) return {};
     return EditorOptions(*setting);
@@ -196,6 +199,7 @@ bool IsCombo(HWND editor) {
     return wcscmp(name, WC_COMBOBOXW) == 0;
 }
 void SetEditorText(HWND editor, const std::wstring& value) {
+    if (!editor || GetText(editor) == value) return;
     SetWindowTextW(editor, value.c_str());
     if (IsCombo(editor)) SendMessageW(editor, CB_SETEDITSEL, 0, MAKELPARAM(-1, 0));
 }
@@ -382,7 +386,7 @@ bool StageValue(std::size_t rowIndex, std::wstring_view value, bool updateStatus
     }
     if (IsStalePending(row.key)) {
         if (!source.empty()) {
-            SetStatus(L"The live value changed directly in the buffer; review it before committing a panel value.");
+            SetStatus(L"The live value changed directly in the buffer; review it before committing a panel value: " + QualifiedKeyCaption(row.key, document->codePage));
             LogDiagnostic(L"edit_rejected", &*document, &row.key, L"source=" + std::wstring(source) + L" result=stale_row_refresh");
         }
         return false;
@@ -397,7 +401,7 @@ bool StageValue(std::size_t rowIndex, std::wstring_view value, bool updateStatus
     const auto live = optieditor::FindIniEntries(document->bytes, row.key);
     if (live.size() != 1) {
         RemovePending(row.key);
-        SetStatus(L"The live key is missing or duplicated; no value was staged.");
+        SetStatus(L"The live key is missing or duplicated; no value was staged: " + QualifiedKeyCaption(row.key, document->codePage));
         if (!source.empty()) LogDiagnostic(L"edit_rejected", &*document, &row.key, L"source=" + std::wstring(source) + (live.size() > 1 ? L" result=duplicate_key" : L" result=missing_key"));
         RefreshPanel();
         return false;
@@ -456,28 +460,29 @@ bool ApplyPending(const IniKey* onlyKey = nullptr, std::wstring_view source = L"
         if (onlyKey && !optieditor::SameIniKey(pending.key, *onlyKey)) continue;
         const auto current = GetActiveDocument();
         if (!current || current->bufferId != original->bufferId || current->documentPointer != original->documentPointer || !IsOptiScalerDocument(*current)) {
+            const auto pendingKey = pending.key;
             g_state.pending.clear(); g_state.pendingBuffer = 0;
             SetStatus(L"The active document changed; pending values were discarded.");
-            LogDiagnostic(L"edit_rejected", current ? &*current : &*original, &pending.key, L"source=" + std::wstring(source) + L" result=wrong_buffer");
+            LogDiagnostic(L"edit_rejected", current ? &*current : &*original, &pendingKey, L"source=" + std::wstring(source) + L" result=wrong_buffer");
             RefreshPanel(); return false;
         }
         if (current->readOnly) {
-            issues.push_back(L"The active document is read only: " + KeyCaption(pending.key, current->codePage));
+            issues.push_back(L"The active document is read only: " + QualifiedKeyCaption(pending.key, current->codePage));
             LogDiagnostic(L"edit_rejected", &*current, &pending.key, L"source=" + std::wstring(source) + L" result=read_only");
             continue;
         }
         const auto entries = optieditor::FindIniEntries(current->bytes, pending.key);
         if (entries.size() != 1 || entries.front().value != pending.originalRawValue) {
             discarded.push_back(pending.key);
-            issues.push_back(entries.size() > 1 ? L"The key is duplicated; no value was changed: " + KeyCaption(pending.key, current->codePage)
-                                                : L"The live value changed; no value was changed: " + KeyCaption(pending.key, current->codePage));
+            issues.push_back(entries.size() > 1 ? L"The key is duplicated; no value was changed: " + QualifiedKeyCaption(pending.key, current->codePage)
+                                                : L"The live value changed; no value was changed: " + QualifiedKeyCaption(pending.key, current->codePage));
             LogDiagnostic(L"edit_rejected", &*current, &pending.key, L"source=" + std::wstring(source) + (entries.size() > 1 ? L" result=duplicate_key" : L" result=stale_value"));
             continue;
         }
         bool validEncoding = false;
         const auto candidate = WideToBytes(pending.value, current->codePage, validEncoding);
         if (!validEncoding) {
-            issues.push_back(L"Value is not representable in this document's encoding: " + KeyCaption(pending.key, current->codePage));
+            issues.push_back(L"Value is not representable in this document's encoding: " + QualifiedKeyCaption(pending.key, current->codePage));
             LogDiagnostic(L"edit_rejected", &*current, &pending.key, L"source=" + std::wstring(source) + L" result=encoding_rejected");
             continue;
         }
@@ -485,7 +490,7 @@ bool ApplyPending(const IniKey* onlyKey = nullptr, std::wstring_view source = L"
         const auto candidateUtf8 = WideToBytes(pending.value, CP_UTF8, validUtf8);
         std::string validationError;
         if (!validUtf8 || !optieditor::ValidateSettingValue(FindSchemaSetting(pending.key.section, pending.key.name), candidateUtf8, &validationError)) {
-            issues.push_back(KeyCaption(pending.key, current->codePage) + L": " + BytesToWide(validationError, CP_UTF8));
+            issues.push_back(QualifiedKeyCaption(pending.key, current->codePage) + L": " + BytesToWide(validationError, CP_UTF8));
             LogDiagnostic(L"edit_rejected", &*current, &pending.key, L"source=" + std::wstring(source) + L" result=validation_rejected");
             continue;
         }
@@ -515,7 +520,7 @@ bool ApplyPending(const IniKey* onlyKey = nullptr, std::wstring_view source = L"
         }
         const auto latest = optieditor::FindIniEntries(current->bytes, edit.pending.key);
         if (latest.size() != 1 || latest.front().value != edit.pending.originalRawValue) {
-            SetStatus(L"The live value changed before the edit; no value was changed: " + KeyCaption(edit.pending.key, current->codePage));
+            SetStatus(L"The live value changed before the edit; no value was changed: " + QualifiedKeyCaption(edit.pending.key, current->codePage));
             LogDiagnostic(L"edit_rejected", &*current, &edit.pending.key, L"source=" + std::wstring(source) + (latest.size() > 1 ? L" result=duplicate_before_replace" : L" result=stale_before_replace"));
             issues.push_back(g_state.statusText);
             discarded.push_back(edit.pending.key);
@@ -531,7 +536,7 @@ bool ApplyPending(const IniKey* onlyKey = nullptr, std::wstring_view source = L"
             completed.push_back(edit.pending.key);
             LogDiagnostic(L"edit_committed", &*current, &edit.pending.key, details);
         } else {
-            issues.push_back(L"Notepad++ rejected the edit: " + KeyCaption(edit.pending.key, current->codePage));
+            issues.push_back(L"Notepad++ rejected the edit: " + QualifiedKeyCaption(edit.pending.key, current->codePage));
             LogDiagnostic(L"edit_rejected", &*current, &edit.pending.key, details);
         }
     }
@@ -582,7 +587,7 @@ void SavePanel() {
     }
     if (stagingFailure) {
         SetStatus((IsStalePending(*stagingFailure) ? L"The live value changed directly in the buffer; no file was saved: "
-                                                   : L"Could not verify the live key; no file was saved: ") + KeyCaption(*stagingFailure, initial->codePage));
+                                                   : L"Could not verify the live key; no file was saved: ") + QualifiedKeyCaption(*stagingFailure, initial->codePage));
         LogDiagnostic(L"save_failed", &*initial, &*stagingFailure, L"source=Save result=staging_rejected");
         return;
     }
@@ -673,7 +678,7 @@ void RefreshDialogList(HWND dialog, AddDialogState& state) {
     const auto list = GetDlgItem(dialog, IDC_FAVORITE_KEYS);
     SendMessageW(list, LB_RESETCONTENT, 0, 0);
     for (std::size_t i = 0; i < state.keys.size(); ++i) {
-        const auto caption = KeyCaption(state.keys[i], state.codePage);
+        const auto caption = QualifiedKeyCaption(state.keys[i], state.codePage);
         if (!query.empty() && Lower(caption).find(query) == std::wstring::npos) continue;
         const auto item = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(caption.c_str()));
         if (item == LB_ERR || item == LB_ERRSPACE) continue;
