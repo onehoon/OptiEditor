@@ -1,10 +1,14 @@
 #include "PluginInternal.h"
 #include "OptiEditor/IniBuffer.h"
+#include "OptiEditor/Schema.h"
 #include "Resource.h"
 
 #include <algorithm>
 #include <array>
+#include <fstream>
 #include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <string>
 
 using namespace optieditor::npp;
@@ -12,10 +16,53 @@ using namespace optieditor::npp;
 namespace {
 constexpr int kOpenFavoritesCommand = 0;
 constexpr int kAddCurrentKeyCommand = 1;
+constexpr std::uintmax_t kMaximumLogBytes = 1024 * 1024;
 std::array<FuncItem, 2> g_commands{};
 
 void OpenFavorites() { ShowFavoritesCommand(); }
 void AddCurrentKey() { AddCurrentKeyCommand(); }
+
+std::string ToUtf8(std::wstring_view text) {
+    if (text.empty()) return {};
+    const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return {};
+    std::string result(static_cast<std::size_t>(length), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), length, nullptr, nullptr) != length) return {};
+    return result;
+}
+
+std::wstring SafeLogField(std::wstring_view value) {
+    std::wstring result;
+    result.reserve(std::min<std::size_t>(value.size(), 256));
+    for (const auto ch : value) {
+        if (result.size() >= 256) break;
+        if (ch == L'\t' || ch == L'\r' || ch == L'\n') result.push_back(L' ');
+        else if (ch >= 0x20) result.push_back(ch);
+    }
+    return result;
+}
+
+std::wstring Timestamp() {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    std::wostringstream value;
+    value << std::setfill(L'0') << std::setw(4) << now.wYear << L'-' << std::setw(2) << now.wMonth << L'-'
+          << std::setw(2) << now.wDay << L'T' << std::setw(2) << now.wHour << L':' << std::setw(2) << now.wMinute
+          << L':' << std::setw(2) << now.wSecond << L'.' << std::setw(3) << now.wMilliseconds;
+    return value.str();
+}
+
+bool RotateLogIfNeeded(const std::filesystem::path& path, std::size_t incomingBytes) {
+    std::error_code error;
+    if (!std::filesystem::exists(path, error)) return !error;
+    const auto currentBytes = std::filesystem::file_size(path, error);
+    if (error || currentBytes + incomingBytes <= kMaximumLogBytes) return !error;
+    auto previous = path;
+    previous += L".1";
+    std::filesystem::remove(previous, error);
+    error.clear();
+    return MoveFileExW(path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+}
 
 std::filesystem::path PluginConfigFolder() {
     const auto required = SendMessageW(g_state.notepad._nppHandle, NPPM_GETPLUGINSCONFIGDIR, 0, 0);
@@ -46,13 +93,16 @@ void InitializePlugin(NppData data) {
     auto configFolder = PluginConfigFolder();
     if (!configFolder.empty()) {
         g_state.favoritesPath = configFolder / L"OptiEditor" / L"favorites.dat";
+        g_state.logPath = g_state.favoritesPath.parent_path() / L"OptiEditor.log";
         try {
             bool fileExists = false;
             g_state.favorites = optieditor::LoadFavorites(g_state.favoritesPath, fileExists);
             if (!fileExists) PersistFavorites();
+            LogDiagnostic(L"plugin_initialized", nullptr, nullptr, L"result=ok");
         } catch (const std::exception& error) {
             g_state.favorites = optieditor::DefaultFavorites();
             SetStatus(L"Could not load favorites: " + BytesToWide(error.what(), CP_UTF8));
+            LogDiagnostic(L"plugin_initialized", nullptr, nullptr, L"result=favorites_load_failed");
         }
     } else {
         g_state.favorites = optieditor::DefaultFavorites();
@@ -184,6 +234,37 @@ void PersistFavorites() {
         optieditor::SaveFavorites(g_state.favoritesPath, g_state.favorites);
     } catch (const std::exception& error) {
         SetStatus(L"Could not save favorites: " + BytesToWide(error.what(), CP_UTF8));
+        LogDiagnostic(L"favorites_save_failed", nullptr, nullptr, L"result=config_write_failed");
+    }
+}
+
+void LogDiagnostic(std::wstring_view event, const ActiveDocument* document, const IniKey* key, std::wstring_view details) {
+    if (g_state.logPath.empty()) return;
+    try {
+        std::wostringstream line;
+        line << Timestamp() << L"\tversion=" << OPTIEDITOR_NPP_VERSION
+#ifdef NDEBUG
+             << L"\tbuild=release"
+#else
+             << L"\tbuild=debug"
+#endif
+             << L"\tevent=" << SafeLogField(event);
+        if (document) {
+            const auto fileName = document->fullPath.empty() ? L"<untitled>" : std::filesystem::path(document->fullPath).filename().wstring();
+            line << L"\tbuffer=" << document->bufferId << L"\tfile=" << SafeLogField(fileName);
+        }
+        if (key) {
+            const auto codePage = document ? document->codePage : CP_UTF8;
+            line << L"\tsection=" << SafeLogField(BytesToWide(key->section, codePage)) << L"\tkey=" << SafeLogField(BytesToWide(key->name, codePage));
+        }
+        if (!details.empty()) line << L'\t' << SafeLogField(details);
+        line << L"\r\n";
+        const auto bytes = ToUtf8(line.str());
+        if (bytes.empty() || !RotateLogIfNeeded(g_state.logPath, bytes.size())) return;
+        std::ofstream output(g_state.logPath, std::ios::binary | std::ios::app);
+        if (output) output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    } catch (...) {
+        // Diagnostics must never interfere with Notepad++ editing.
     }
 }
 }
@@ -214,6 +295,9 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notification) {
         case NPPN_FILECLOSED: DocumentSwitched(); break;
         case NPPN_FILESAVED:
         case NPPN_FILERENAMED: DocumentSwitched(); break;
+        case NPPN_DARKMODECHANGED:
+            RefreshTheme();
+            break;
         case NPPN_SHUTDOWN: PluginShutdown(); break;
         default: break;
         }

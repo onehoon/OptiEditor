@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace optieditor::npp {
@@ -28,7 +29,10 @@ struct PluginState {
     HWND panel = nullptr;
     HWND rows = nullptr;
     HWND status = nullptr;
+    HWND saveButton = nullptr;
+    HWND addDialog = nullptr;
     std::filesystem::path favoritesPath;
+    std::filesystem::path logPath;
     std::vector<IniKey> favorites;
     std::vector<PendingEdit> pending;
     UINT_PTR activeBuffer = 0;
@@ -52,8 +56,11 @@ void PluginShutdown();
 void ShowFavoritesCommand();
 void AddCurrentKeyCommand();
 void SetStatus(std::wstring text);
+void LogDiagnostic(std::wstring_view event, const ActiveDocument* document = nullptr,
+                   const IniKey* key = nullptr, std::wstring_view details = {});
 void RefreshPanel();
 void PersistFavorites();
+void RefreshTheme();
 std::optional<ActiveDocument> GetActiveDocument();
 bool IsOptiScalerDocument(const ActiveDocument& document);
 std::wstring BytesToWide(std::string_view bytes, int codePage);
