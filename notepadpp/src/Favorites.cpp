@@ -1,5 +1,7 @@
 #include "OptiEditor/Favorites.h"
 
+#include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -14,6 +16,13 @@
 namespace optieditor {
 namespace {
 constexpr std::string_view kHeader = "OptiEditorFavorites-v1\n";
+bool EqualInsensitive(std::string_view left, std::string_view right) {
+    if (left.size() != right.size()) return false;
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(left[i])) != std::tolower(static_cast<unsigned char>(right[i]))) return false;
+    }
+    return true;
+}
 char HexDigit(unsigned value) { return "0123456789ABCDEF"[value & 0xF]; }
 std::string Encode(std::string_view input) {
     std::string output;
@@ -71,13 +80,36 @@ bool RemoveFavorite(std::vector<IniKey>& favorites, std::size_t index) {
     return true;
 }
 
-bool MoveFavorite(std::vector<IniKey>& favorites, std::size_t from, std::size_t to) {
-    if (from >= favorites.size() || to >= favorites.size()) return false;
-    if (from == to) return true;
-    auto item = std::move(favorites[from]);
-    favorites.erase(favorites.begin() + static_cast<std::ptrdiff_t>(from));
-    favorites.insert(favorites.begin() + static_cast<std::ptrdiff_t>(to), std::move(item));
-    return true;
+std::vector<VisibleFavorite> BuildVisibleFavorites(std::string_view iniBytes, const std::vector<IniKey>& favorites) {
+    std::vector<VisibleFavorite> result;
+    if (favorites.empty()) return result;
+
+    const auto entries = ParseIniBuffer(iniBytes);
+    std::vector<std::string_view> sections;
+    for (const auto& entry : entries) {
+        if (std::none_of(sections.begin(), sections.end(), [&](std::string_view section) {
+                return EqualInsensitive(section, entry.key.section);
+            })) {
+            sections.push_back(entry.key.section);
+        }
+    }
+
+    for (const auto section : sections) {
+        for (const auto& entry : entries) {
+            if (!EqualInsensitive(section, entry.key.section)) continue;
+            const auto favorite = std::find_if(favorites.begin(), favorites.end(), [&](const IniKey& key) {
+                return SameIniKey(key, entry.key);
+            });
+            if (favorite == favorites.end()) continue;
+            if (std::any_of(result.begin(), result.end(), [&](const VisibleFavorite& item) { return SameIniKey(item.key, entry.key); })) continue;
+            const auto favoriteIndex = static_cast<std::size_t>(favorite - favorites.begin());
+            const auto matches = static_cast<std::size_t>(std::count_if(entries.begin(), entries.end(), [&](const IniEntry& candidate) {
+                return SameIniKey(candidate.key, entry.key);
+            }));
+            result.push_back({entry.key, favoriteIndex, matches == 1 ? entry.value : std::string{}, matches > 1});
+        }
+    }
+    return result;
 }
 
 std::vector<IniKey> LoadFavorites(const std::filesystem::path& filePath, bool& fileExists) {

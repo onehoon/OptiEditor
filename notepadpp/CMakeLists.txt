@@ -20,6 +20,7 @@ add_custom_command(
 add_library(OptiEditorCore STATIC
     src/IniBuffer.cpp
     src/Favorites.cpp
+    src/PanelLayout.cpp
     src/Schema.cpp
     "${SCHEMA_GENERATED_CPP}"
 )

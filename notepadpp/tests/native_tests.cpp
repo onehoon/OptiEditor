@@ -1,14 +1,18 @@
 #include "OptiEditor/Favorites.h"
 #include "OptiEditor/IniBuffer.h"
+#include "OptiEditor/PanelLayout.h"
 #include "OptiEditor/Schema.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -19,6 +23,13 @@ void Check(bool condition, const char* expression, int line) {
     if (!condition) throw std::runtime_error(std::string("line ") + std::to_string(line) + ": " + expression);
 }
 #define CHECK(expression) Check((expression), #expression, __LINE__)
+bool SameSection(std::string_view left, std::string_view right) {
+    if (left.size() != right.size()) return false;
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(left[i])) != std::tolower(static_cast<unsigned char>(right[i]))) return false;
+    }
+    return true;
+}
 
 struct TempDirectory {
     std::filesystem::path path;
@@ -63,12 +74,13 @@ void TestSeedAndSchema() {
     CHECK(optieditor::EditorOptions(*output) == std::vector<std::string>({"auto", "NoFG", "FSRFG", "DLSSG", "XeFG", "Reprojection", "FlipMeter"}));
     const auto* provider = optieditor::FindSchemaSetting("FrameGen", "FGNvngxReplacement");
     CHECK(provider != nullptr);
-    CHECK(optieditor::EditorOptions(*provider) == std::vector<std::string>({"auto", "MFGUnlocker", "XeFG_NVNGX"}));
+    CHECK(optieditor::EditorOptions(*provider) == std::vector<std::string>({"auto", "MFGUnlocker", "XeFG_NVNGX", "dlssg-to-xefg"}));
     CHECK(provider->optionsMode == "suggestions");
     CHECK(optieditor::ValidateSettingValue(enabled, "auto"));
     CHECK(optieditor::ValidateSettingValue(enabled, "TRUE"));
     CHECK(!optieditor::ValidateSettingValue(enabled, "on"));
     CHECK(optieditor::ValidateSettingValue(provider, "Nukems"));
+    CHECK(optieditor::ValidateSettingValue(provider, "dlssg-to-xefg"));
     CHECK(optieditor::ValidateSettingValue(provider, "MiXeD_Custom_Name"));
     const auto providerOptions = optieditor::EditorOptions(*provider);
     CHECK(std::find(providerOptions.begin(), providerOptions.end(), "Nukems") == providerOptions.end());
@@ -252,7 +264,7 @@ void TestDropdownAndTypedCommitValues() {
     CHECK(document.find("\r\nFGInput=Upscaler\r\nFGOutput=FSRFG\r\n") != std::string::npos);
 }
 
-void TestFavoritesPersistenceAndOrdering() {
+void TestFavoritesPersistenceAndActiveIniOrdering() {
     TempDirectory temp;
     const auto file = temp.path / "favorites.dat";
     bool exists = true;
@@ -261,9 +273,7 @@ void TestFavoritesPersistenceAndOrdering() {
     CHECK(favorites.size() == 8);
     CHECK(optieditor::AddFavorite(favorites, {"Menu", "FpsScale"}));
     CHECK(!optieditor::AddFavorite(favorites, {"menu", "fpsscale"}));
-    CHECK(optieditor::MoveFavorite(favorites, 8, 0));
-    CHECK(favorites.front().section == "Menu");
-    CHECK(optieditor::RemoveFavorite(favorites, favorites.size() - 1));
+    CHECK(favorites.back().section == "Menu");
     optieditor::SaveFavorites(file, favorites);
     auto restored = optieditor::LoadFavorites(file, exists);
     CHECK(exists);
@@ -282,17 +292,140 @@ void TestFavoritesPersistenceAndOrdering() {
     CHECK(reset.size() == 8);
     CHECK(optieditor::SameIniKey(reset.front(), {"FrameGen", "Enabled"}));
     CHECK(optieditor::SameIniKey(reset.back(), {"Log", "LogToFile"}));
+}
 
-    auto dragFavorites = optieditor::DefaultFavorites();
-    const std::string visibleDocument = "[FrameGen]\nEnabled=auto\nEnabled=false\n[Log]\nLogToFile=true\n";
-    std::vector<std::size_t> visibleFavoriteIndices;
-    for (std::size_t i = 0; i < dragFavorites.size(); ++i)
-        if (!optieditor::FindIniEntries(visibleDocument, dragFavorites[i]).empty()) visibleFavoriteIndices.push_back(i);
-    CHECK(visibleFavoriteIndices == std::vector<std::size_t>({0, 7}));
-    CHECK(optieditor::MoveFavorite(dragFavorites, 7, visibleFavoriteIndices.front()));
-    CHECK(optieditor::SameIniKey(dragFavorites.front(), {"Log", "LogToFile"}));
-    CHECK(optieditor::MoveFavorite(dragFavorites, 0, 7));
-    CHECK(optieditor::SameIniKey(dragFavorites.back(), {"Log", "LogToFile"}));
+void TestVisibleFavoritesFollowActiveIni() {
+    auto favorites = std::vector<optieditor::IniKey>{
+        {"Log", "LogToFile"}, {"Spoofing", "Dxgi"}, {"framegen", "FGOutput"},
+        {"FrameGen", "Enabled"}, {"FRAMEGEN", "Added"}, {"Missing", "Hidden"},
+    };
+    const std::string document =
+        "[FrameGen]\nEnabled=auto\nAdded=first\n"
+        "[Spoofing]\nDxgi=true\n"
+        "[framegen]\nFGOutput=FSRFG\nEnabled=false\n";
+    const auto visible = optieditor::BuildVisibleFavorites(document, favorites);
+    CHECK(visible.size() == 4);
+    CHECK(optieditor::SameIniKey(visible[0].key, {"FrameGen", "Enabled"}));
+    CHECK(visible[0].favoriteIndex == 3);
+    CHECK(visible[0].duplicate);
+    CHECK(visible[0].rawValue.empty());
+    CHECK(optieditor::SameIniKey(visible[1].key, {"FrameGen", "Added"}));
+    CHECK(visible[1].favoriteIndex == 4);
+    CHECK(!visible[1].duplicate && visible[1].rawValue == "first");
+    CHECK(optieditor::SameIniKey(visible[2].key, {"framegen", "FGOutput"}));
+    CHECK(optieditor::SameIniKey(visible[3].key, {"Spoofing", "Dxgi"}));
+    CHECK(favorites.size() == 6);
+    CHECK(optieditor::SameIniKey(favorites[0], {"Log", "LogToFile"}));
+    CHECK(optieditor::SameIniKey(favorites[5], {"Missing", "Hidden"}));
+
+    std::vector<std::string> displayedSections;
+    for (const auto& item : visible) {
+        if (displayedSections.empty() || !SameSection(displayedSections.back(), item.key.section))
+            displayedSections.push_back(item.key.section);
+    }
+    CHECK(displayedSections == std::vector<std::string>({"FrameGen", "Spoofing"}));
+
+    std::vector<optieditor::IniKey> lowerCaseFavorite{{"fRaMeGeN", "aDdEd"}};
+    const auto caseInsensitive = optieditor::BuildVisibleFavorites(document, lowerCaseFavorite);
+    CHECK(caseInsensitive.size() == 1);
+    CHECK(caseInsensitive[0].favoriteIndex == 0);
+    CHECK(optieditor::SameIniKey(caseInsensitive[0].key, {"FrameGen", "Added"}));
+}
+
+void TestFavoritesOrderChangesWithActiveTabAndAdd() {
+    std::vector<optieditor::IniKey> favorites{{"FrameGen", "First"}, {"FrameGen", "Later"}};
+    const auto firstTab = optieditor::BuildVisibleFavorites("[FrameGen]\nFirst=1\nLater=2\n", favorites);
+    const auto secondTab = optieditor::BuildVisibleFavorites("[FrameGen]\nLater=2\nFirst=1\n", favorites);
+    CHECK(firstTab.size() == 2 && secondTab.size() == 2);
+    CHECK(optieditor::SameIniKey(firstTab[0].key, {"FrameGen", "First"}));
+    CHECK(optieditor::SameIniKey(secondTab[0].key, {"FrameGen", "Later"}));
+
+    CHECK(optieditor::AddFavorite(favorites, {"FrameGen", "Added"}));
+    const auto afterAdd = optieditor::BuildVisibleFavorites("[FrameGen]\nFirst=1\nAdded=3\nLater=2\n", favorites);
+    CHECK(afterAdd.size() == 3);
+    CHECK(optieditor::SameIniKey(afterAdd[0].key, {"FrameGen", "First"}));
+    CHECK(optieditor::SameIniKey(afterAdd[1].key, {"FrameGen", "Added"}));
+    CHECK(optieditor::SameIniKey(afterAdd[2].key, {"FrameGen", "Later"}));
+}
+
+int ScaleForDpi(int logical, int dpi) {
+    return (logical * dpi + 48) / 96;
+}
+
+optieditor::npp::PanelLayoutParameters LayoutParameters(int logicalWidth, int dpi) {
+    using namespace optieditor::npp;
+    PanelLayoutParameters parameters;
+    parameters.width = ScaleForDpi(logicalWidth, dpi);
+    parameters.initialY = ScaleForDpi(5, dpi);
+    parameters.margin = ScaleForDpi(7, dpi);
+    parameters.minimumLabelWidth = ScaleForDpi(96, dpi);
+    parameters.maximumLabelWidth = ScaleForDpi(210, dpi);
+    parameters.minimumEditorWidth = ScaleForDpi(116, dpi);
+    parameters.labelEditorGap = ScaleForDpi(10, dpi);
+    parameters.editorRemoveGap = ScaleForDpi(8, dpi);
+    parameters.removeWidth = ScaleForDpi(26, dpi);
+    parameters.headerHeight = ScaleForDpi(25, dpi);
+    parameters.headerGap = ScaleForDpi(4, dpi);
+    parameters.rowPadding = ScaleForDpi(6, dpi);
+    parameters.stackedGap = ScaleForDpi(5, dpi);
+    parameters.bottomPadding = ScaleForDpi(8, dpi);
+    parameters.rows = {
+        {ScaleForDpi(184, dpi), ScaleForDpi(18, dpi), ScaleForDpi(24, dpi), ScaleForDpi(220, dpi), ScaleForDpi(22, dpi), true},
+        {ScaleForDpi(94, dpi), ScaleForDpi(18, dpi), ScaleForDpi(26, dpi), ScaleForDpi(26, dpi), ScaleForDpi(22, dpi), false},
+        {ScaleForDpi(2400, dpi), ScaleForDpi(18, dpi), ScaleForDpi(24, dpi), ScaleForDpi(220, dpi), ScaleForDpi(22, dpi), true},
+    };
+    return parameters;
+}
+
+void TestResponsivePanelGeometry() {
+    using namespace optieditor::npp;
+    for (const int dpi : {96, 120, 144}) {
+        const auto singleLine = CalculatePanelLayout(LayoutParameters(420, dpi));
+        CHECK(singleLine.mode == PanelLayoutMode::singleLine);
+        CHECK(singleLine.rows.size() == 3);
+        CHECK(singleLine.editorWidth >= ScaleForDpi(116, dpi));
+        CHECK(singleLine.rows[0].editor.Right() == singleLine.rows[1].editor.Right());
+        CHECK(singleLine.rows[1].editor.Right() == singleLine.rows[2].editor.Right());
+        CHECK(singleLine.rows[0].editor.width == singleLine.rows[1].editor.width);
+        CHECK(singleLine.rows[1].editor.width == singleLine.rows[2].editor.width);
+        CHECK(singleLine.rows[0].label.width == singleLine.rows[1].label.width);
+        CHECK(singleLine.rows[1].label.width == singleLine.rows[2].label.width);
+        CHECK(singleLine.rows[2].label.width == ScaleForDpi(210, dpi));
+        CHECK(singleLine.rows[0].remove.Right() == singleLine.rows[1].remove.Right());
+        CHECK(singleLine.rows[1].remove.Right() == singleLine.rows[2].remove.Right());
+        for (const auto& row : singleLine.rows) {
+            CHECK(std::abs((row.label.y + row.label.height / 2) - (row.editor.y + row.editorVisibleHeight / 2)) <= 1);
+            CHECK(std::abs((row.remove.y + row.remove.height / 2) - (row.editor.y + row.editorVisibleHeight / 2)) <= 1);
+        }
+        CHECK(singleLine.rows[0].height < singleLine.rows[0].editor.height);
+        CHECK(singleLine.rows[0].hasSectionHeader);
+        CHECK(singleLine.rows[0].sectionHeader.height == ScaleForDpi(25, dpi));
+        CHECK(singleLine.rows[2].hasSectionHeader);
+        CHECK(singleLine.rows[2].sectionHeader.y >= singleLine.rows[1].top + singleLine.rows[1].height);
+
+        const auto narrower = CalculatePanelLayout(LayoutParameters(400, dpi));
+        const auto narrowestSingle = CalculatePanelLayout(LayoutParameters(380, dpi));
+        CHECK(narrower.mode == PanelLayoutMode::singleLine);
+        CHECK(narrower.rows[0].label.width == singleLine.rows[0].label.width);
+        CHECK(narrower.editorWidth < singleLine.editorWidth);
+        CHECK(narrowestSingle.mode == PanelLayoutMode::singleLine);
+        CHECK(narrowestSingle.editorWidth == ScaleForDpi(116, dpi));
+        CHECK(narrowestSingle.rows[0].label.width < narrower.rows[0].label.width);
+        CHECK(narrowestSingle.rows[0].label.width > ScaleForDpi(96, dpi));
+
+        const auto stacked = CalculatePanelLayout(LayoutParameters(220, dpi));
+        CHECK(stacked.mode == PanelLayoutMode::stacked);
+        CHECK(stacked.rows[0].editor.x == stacked.rows[1].editor.x);
+        CHECK(stacked.rows[0].editor.Right() == stacked.rows[1].editor.Right());
+        CHECK(stacked.rows[0].editor.width == stacked.rows[1].editor.width);
+        CHECK(stacked.rows[0].label.width == stacked.rows[1].label.width);
+        CHECK(stacked.rows[0].label.width == stacked.rows[2].label.width);
+        CHECK(stacked.rows[0].remove.Right() == stacked.rows[1].remove.Right());
+        for (const auto& row : stacked.rows) {
+            CHECK(row.editor.y >= row.label.y + row.label.height);
+            CHECK(std::abs((row.label.y + row.label.height / 2) - (row.remove.y + row.remove.height / 2)) <= 1);
+        }
+    }
 }
 }
 
@@ -302,7 +435,10 @@ int main() {
         TestIniByteRangesAndDuplicates();
         TestLineEndingPreservation();
         TestDropdownAndTypedCommitValues();
-        TestFavoritesPersistenceAndOrdering();
+        TestFavoritesPersistenceAndActiveIniOrdering();
+        TestVisibleFavoritesFollowActiveIni();
+        TestFavoritesOrderChangesWithActiveTabAndAdd();
+        TestResponsivePanelGeometry();
         std::cout << "Passed " << checks << " native checks.\n";
         return 0;
     } catch (const std::exception& error) {
