@@ -8,6 +8,12 @@ AGENTS.md
 [Ll]ogs/
 artifacts/
 TestResults/
+vscode/schema/
+vscode/LICENSE
+vscode/node_modules/
+vscode/out/
+vscode/.vscode-test/
+vscode/OptiEditor-VSCode.vsix
 
 # Visual Studio, Rider, and VS Code user state
 .vs/

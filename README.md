@@ -89,7 +89,7 @@ OptiScaler Update permits upgrades, downgrades, and equal-version replacement wi
 
 ## Notepad++ plugin (OptiScaler 0.10 only)
 
-The separate native x64 Notepad++ plugin edits the active `OptiScaler.ini` buffer using the OptiScaler 0.10 schema. It does not scan game folders, inspect proxy binaries, or support the OptiScaler 0.9 schema. The desktop OptiEditor app and its release packages are unchanged.
+The separate native x64 Notepad++ plugin edits the active `OptiScaler.ini` buffer using the OptiScaler 0.10 schema. It does not scan game folders, inspect proxy binaries, or support the OptiScaler 0.9 schema. The desktop app behavior is unchanged; the plugin ZIP remains a separate CI artifact.
 
 ### Install
 
@@ -108,6 +108,20 @@ The separate native x64 Notepad++ plugin edits the active `OptiScaler.ini` buffe
 - Favorites are saved in Notepad++'s plugin configuration folder and are shared across INI files. Removing every favorite is preserved across restarts; **Restore defaults** seeds the original eight again.
 - Only unique, present keys can be applied. Unknown values are kept until changed. The plugin replaces only the value bytes, preserving surrounding spacing, comments, line endings, and encoding; duplicate or missing keys are not edited.
 - Local diagnostics are appended to `OptiEditor\OptiEditor.log` beside `favorites.dat` under the Notepad++ plugin config directory (commonly `%APPDATA%\Notepad++\plugins\Config\OptiEditor\OptiEditor.log`). Portable and custom Notepad++ configurations use their resolved config location. When reporting an issue, attach this log; arbitrary free-text values are summarized instead of written verbatim.
+
+## VS Code extension (OptiScaler 0.10 only)
+
+The VS Code extension provides the same live-buffer favorites workflow for local `OptiScaler.ini` documents on Windows, Linux, and macOS desktop. It requires VS Code 1.106 or later and leaves the normal text editor open beside its favorites view. It does not scan installations or support the OptiScaler 0.9 schema.
+
+### Install and use
+
+1. Download `OptiEditor-VSCode.vsix` from the [OptiEditor GitHub Releases](https://github.com/onehoon/OptiEditor/releases) page.
+2. In VS Code select **Extensions → ... → Install from VSIX...**, or run `code --install-extension OptiEditor-VSCode.vsix`.
+3. Open a local `OptiScaler.ini` and select **OptiEditor: Open Favorites** from the Command Palette or the editor title action. If the secondary sidebar is hidden, the command opens it. The panel follows the active document and is inactive for other files.
+
+The extension is distributed as a VSIX attached to the existing GitHub release. It is not published to Visual Studio Marketplace, Open VSX, or another store. Updates are installed manually by installing a newer VSIX from a later GitHub Release. Close games before editing an `OptiScaler.ini` file.
+
+See [`vscode/README.md`](vscode/README.md) for extension-specific details.
 
 ### Build and manual verification
 

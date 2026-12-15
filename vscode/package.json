@@ -1,0 +1,93 @@
+{
+  "name": "optieditor",
+  "displayName": "OptiEditor",
+  "description": "Edit OptiScaler 0.10 favorites in the active INI buffer.",
+  "version": "0.1.0",
+  "publisher": "onehoon",
+  "license": "GPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onehoon/OptiEditor.git"
+  },
+  "engines": {
+    "vscode": "^1.106.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:optieditor.favorites",
+    "onCommand:optieditor.openFavorites"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "optieditor.openFavorites",
+        "title": "OptiEditor: Open Favorites"
+      },
+      {
+        "command": "optieditor.addCurrent",
+        "title": "OptiEditor: Add Current Key to Favorites"
+      }
+    ],
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "optieditor",
+          "title": "OptiEditor",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "optieditor": [
+        {
+          "id": "optieditor.favorites",
+          "name": "Favorites",
+          "type": "webview"
+        }
+      ]
+    },
+    "menus": {
+      "editor/title": [
+        {
+          "command": "optieditor.openFavorites",
+          "when": "resourceFilename =~ /(?i)^OptiScaler\\.ini$/",
+          "group": "navigation"
+        },
+        {
+          "command": "optieditor.addCurrent",
+          "when": "resourceFilename =~ /(?i)^OptiScaler\\.ini$/",
+          "group": "navigation"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "optieditor.openFavorites",
+          "when": "view == optieditor.favorites",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "clean": "node scripts/clean.cjs",
+    "compile": "tsc -p .",
+    "test": "npm run compile && node --test out/test/*.test.js",
+    "test:host": "npm run compile && npm run copy-schema && node tests/runTest.cjs",
+    "copy-schema": "node scripts/copy-schema.cjs",
+    "package": "npm run compile && npm run copy-schema && vsce package --out OptiEditor-VSCode.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "@types/vscode": "1.106.0",
+    "@vscode/test-electron": "2.5.2",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "minimatch": "11.0.13"
+  }
+}

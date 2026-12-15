@@ -1,0 +1,47 @@
+name: VS Code Extension CI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'vscode/**'
+      - 'schema/optiscaler-v10-master.json'
+      - '.github/workflows/vscode-extension.yml'
+      - '.github/workflows/release.yml'
+      - 'README.md'
+  push:
+    branches: [main]
+    paths:
+      - 'vscode/**'
+      - 'schema/optiscaler-v10-master.json'
+      - '.github/workflows/vscode-extension.yml'
+      - '.github/workflows/release.yml'
+      - 'README.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test-package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+      - working-directory: vscode
+        run: npm ci
+      - working-directory: vscode
+        run: npm test
+      - working-directory: vscode
+        run: npm run test:host
+      - working-directory: vscode
+        run: npm run package
+      - name: Verify VSIX contents
+        shell: pwsh
+        run: ./scripts/Verify-Vsix.ps1 -VsixPath ./vscode/OptiEditor-VSCode.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OptiEditor-VSCode
+          path: vscode/OptiEditor-VSCode.vsix
+          if-no-files-found: error
