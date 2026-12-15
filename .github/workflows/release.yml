@@ -19,6 +19,11 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
       - id: version
         shell: pwsh
         run: |
@@ -28,6 +33,21 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
       - run: dotnet tool restore
       - run: dotnet restore OptiEditor.sln
+      - name: Build and validate the VS Code extension before publishing
+        working-directory: vscode
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw 'VS Code extension dependency install failed.' }
+          npm version ${{ steps.version.outputs.version }} --no-git-tag-version --allow-same-version
+          if ($LASTEXITCODE -ne 0) { throw 'VS Code extension versioning failed.' }
+          npm test
+          if ($LASTEXITCODE -ne 0) { throw 'VS Code extension tests failed.' }
+          npm run test:host
+          if ($LASTEXITCODE -ne 0) { throw 'VS Code extension host tests failed.' }
+          npm run package
+          if ($LASTEXITCODE -ne 0) { throw 'VS Code extension packaging failed.' }
+          ../scripts/Verify-Vsix.ps1 -VsixPath ./OptiEditor-VSCode.vsix
       - name: Download previous Velopack release for delta generation
         shell: pwsh
         env:
@@ -43,6 +63,16 @@ jobs:
         run: if (!(Test-Path 'publish/OptiEditor.pri')) { throw 'WinUI PRI resource was not published.' }
       - run: dotnet vpk pack --packId OptiEditor --packVersion ${{ steps.version.outputs.version }} --packDir publish --mainExe OptiEditor.exe --packTitle OptiEditor --packAuthors onehoon --runtime win10.0.17763-x64
       - run: dotnet vpk upload github --repoUrl "https://github.com/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}" --publish --releaseName "OptiEditor ${{ steps.version.outputs.version }}" --tag "v${{ steps.version.outputs.version }}"
+      - name: Attach the VSIX to the existing release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v${{ steps.version.outputs.version }}"
+          gh release upload $tag "vscode/OptiEditor-VSCode.vsix" --repo "${{ github.repository }}" --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'VS Code VSIX upload failed.' }
+          $asset = gh release view $tag --repo "${{ github.repository }}" --json assets --jq '.assets[].name | select(. == "OptiEditor-VSCode.vsix")'
+          if ($asset -ne 'OptiEditor-VSCode.vsix') { throw 'The published GitHub Release is missing OptiEditor-VSCode.vsix.' }
       - name: Prepend the game-closing caution to the release notes
         shell: pwsh
         env:

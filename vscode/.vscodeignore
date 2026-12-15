@@ -1,0 +1,13 @@
+src/**
+tests/**
+scripts/**
+node_modules/**
+.vscode-test/**
+package-lock.json
+tsconfig.json
+*.tsbuildinfo
+**/*.map
+**/*.test.js
+**/*.test.d.ts
+.vscode/**
+OptiEditor-VSCode.vsix
