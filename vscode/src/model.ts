@@ -11,7 +11,7 @@ export interface SchemaSetting {
 }
 export interface SchemaCatalog { schemaId: string; settingCount: number; settings: SchemaSetting[] }
 export interface FavoriteRow extends IniKey {
-  value: string; duplicate: boolean; favoriteIndex: number; setting?: SchemaSetting; suggestions?: string[];
+  value: string; duplicate: boolean; favoriteIndex: number; setting?: SchemaSetting; controlOptions?: SchemaOption[]; suggestions?: string[];
 }
 export interface FavoriteGroup { section: string; rows: FavoriteRow[] }
 export interface PendingEdit extends IniKey { expected: string; value: string }
@@ -31,6 +31,32 @@ export function isCurrentSession(message: { session?: unknown; target?: unknown;
 const space = (c: string): boolean => c === ' ' || c === '\t' || c === '\v' || c === '\f';
 const trimIni = (value: string): string => value.replace(/^[ \t\v\f]+|[ \t\v\f]+$/g, '');
 export const normalizeKey = (key: IniKey): string => `${key.section.toLowerCase()}\0${key.key.toLowerCase()}`;
+
+export function optionsForControl(setting: SchemaSetting | undefined, currentValue: string): SchemaOption[] | undefined {
+  if (!setting || (setting.optionsMode !== 'closed' && setting.valueType !== 'boolean')) return undefined;
+  const options: SchemaOption[] = [];
+  const addOption = (option: SchemaOption) => {
+    if (!options.some(existing => existing.value.toLowerCase() === option.value.toLowerCase())) options.push(option);
+  };
+  if (setting.supportsAuto) addOption({ value: 'auto', label: 'auto' });
+  for (const option of setting.options) addOption(option);
+  if (setting.valueType === 'boolean') {
+    addOption({ value: 'true', label: 'true' });
+    addOption({ value: 'false', label: 'false' });
+  }
+  if (!options.some(option => option.value === currentValue)) {
+    options.push({ value: currentValue, label: currentValue ? `${currentValue} (current)` : '(empty current)' });
+  }
+  return options;
+}
+
+export function suggestionsFor(setting: SchemaSetting | undefined): string[] | undefined {
+  if (!setting || setting.optionsMode !== 'suggestions') return undefined;
+  if (setting.key.toLowerCase() === 'fgnvngxreplacement') return [...REPLACEMENT_SUGGESTIONS];
+  const suggestions = setting.options.map(option => option.value);
+  if (setting.supportsAuto && !suggestions.some(value => value.toLowerCase() === 'auto')) suggestions.unshift('auto');
+  return suggestions;
+}
 
 export function parseIni(text: string): IniEntry[] {
   const entries: IniEntry[] = [];
@@ -95,8 +121,10 @@ export function makeGroups(text: string, favorites: IniKey[], schema: SchemaCata
       if (favoriteIndex < 0 || rows.some(row => sameIniKey(row, entry))) continue;
       const matches = entries.filter(candidate => sameIniKey(candidate, entry));
       const setting = schema.settings.find(candidate => candidate.section.toLowerCase() === identity && candidate.key.toLowerCase() === entry.key.toLowerCase());
-      rows.push({ section: entry.section, key: entry.key, value: matches.length === 1 ? entry.value : '', duplicate: matches.length !== 1, favoriteIndex, setting,
-        suggestions: setting?.key.toLowerCase() === 'fgnvngxreplacement' ? [...REPLACEMENT_SUGGESTIONS] : setting?.optionsMode === 'suggestions' ? setting.options.map(option => option.value) : undefined });
+      const value = matches.length === 1 ? entry.value : '';
+      rows.push({ section: entry.section, key: entry.key, value, duplicate: matches.length !== 1, favoriteIndex, setting,
+        controlOptions: matches.length === 1 ? optionsForControl(setting, value) : undefined,
+        suggestions: suggestionsFor(setting) });
     }
     if (rows.length) groups.push({ section: groupEntries[0].section, rows });
   }
@@ -117,6 +145,7 @@ export function initialFavorites(saved: unknown): IniKey[] {
 
 export function validateValue(value: string, setting?: SchemaSetting): string | undefined {
   if (/[\r\n\0]/.test(value)) return 'Values must be single-line text without NUL characters.';
+  if (!value.length) return 'Enter a value.';
   if (value.length && (space(value[0]) || space(value[value.length - 1])) || /[ \t\v\f][;#]/.test(value)) return 'Leading/trailing whitespace and whitespace-prefixed inline comment markers cannot be represented as a literal value.';
   if (!setting) return undefined;
   if (setting.supportsAuto && value.toLowerCase() === 'auto') return undefined;
@@ -125,10 +154,16 @@ export function validateValue(value: string, setting?: SchemaSetting): string | 
     return setting.options.some(option => option.value.toLowerCase() === value.toLowerCase()) ? undefined : 'Choose one of the listed options.';
   }
   if (setting.valueType === 'integer') {
+    if (setting.section.toLowerCase() === 'menu' && setting.key.toLowerCase().endsWith('shortcutkey')) {
+      const validShortcut = value === '-1' || /^0x[0-9a-f]{1,2}$/i.test(value) || (/^\d+$/.test(value) && Number(value) <= 255);
+      return validShortcut ? undefined : 'Enter -1, 0–255, or 0xNN.';
+    }
     if (!/^[+-]?(?:\d+|0[xX][0-9a-fA-F]+)$/.test(value)) return 'Enter a whole number or a 0x-prefixed hexadecimal number.';
     const number = /^[-+]?0[xX]/.test(value) ? Number.parseInt(value.replace(/^([+-]?)0[xX]/, '$1'), 16) : Number(value);
     if (!Number.isSafeInteger(number)) return 'Enter a finite whole number in the supported range.';
-    if (setting.minimum !== null && number < setting.minimum || setting.maximum !== null && number > setting.maximum) return `Enter a value from ${setting.minimum ?? '-∞'} to ${setting.maximum ?? '∞'}.`;
+    const minimum = setting.minimum ?? -2147483648;
+    const maximum = setting.maximum ?? 2147483647;
+    if (number < minimum || number > maximum) return `Enter a value from ${minimum} to ${maximum}.`;
   } else if (setting.valueType === 'double') {
     if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value) || !Number.isFinite(Number(value))) return 'Enter a finite number.';
     const number = Number(value);

@@ -8,6 +8,7 @@ try {
   $required = @(
     'extension/package.json',
     'extension/out/extension.js',
+    'extension/media/webview-helpers.js',
     'extension/media/webview.js',
     'extension/media/webview.css',
     'extension/schema/optiscaler-v10-master.json',
@@ -21,10 +22,20 @@ try {
     throw 'VSIX contains excluded test, source, or dependency files.'
   }
   $schemaEntry = $archive.GetEntry('extension/schema/optiscaler-v10-master.json')
-  $reader = [System.IO.StreamReader]::new($schemaEntry.Open())
-  try { $schema = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
-  if ($schema.schemaId -ne 'optiscaler.v10.master' -or $schema.settingCount -ne 357 -or $schema.settings.Count -ne 357) {
-    throw 'VSIX schema identity or setting count is incorrect.'
+  $sourceSchema = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\schema\optiscaler-v10-master.json')).Path
+  $sourceBytes = [System.IO.File]::ReadAllBytes($sourceSchema)
+  $stream = $schemaEntry.Open()
+  $buffer = [System.IO.MemoryStream]::new()
+  try { $stream.CopyTo($buffer); $packagedBytes = $buffer.ToArray() } finally { $stream.Dispose(); $buffer.Dispose() }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $sourceHash = [Convert]::ToHexString($sha.ComputeHash($sourceBytes))
+    $packagedHash = [Convert]::ToHexString($sha.ComputeHash($packagedBytes))
+  } finally { $sha.Dispose() }
+  if ($sourceHash -ne $packagedHash) { throw 'The VSIX schema differs from the checked-in V10 catalog.' }
+  $schema = [System.Text.Encoding]::UTF8.GetString($packagedBytes) | ConvertFrom-Json
+  if ($schema.schemaId -ne 'optiscaler.v10.master' -or $schema.settingCount -ne $schema.settings.Count) {
+    throw 'VSIX schema identity or declared setting count is incorrect.'
   }
   Write-Host "Verified VSIX contents: $resolved"
 } finally { $archive.Dispose() }

@@ -31,6 +31,8 @@ button:disabled, input:disabled, select:disabled { opacity: .65; cursor: default
 .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 1fr) 28px; align-items: center; gap: 6px; min-width: 0; }
 .key { overflow-wrap: anywhere; padding-left: 12px; }
 .row input, .row select { width: 100%; min-width: 0; height: 26px; padding: 2px 5px; }
+.suggestion-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(76px, .8fr); gap: 4px; min-width: 0; }
+.suggestion-controls input, .suggestion-controls select { width: 100%; min-width: 0; height: 26px; padding: 2px 4px; }
 .remove { width: 28px; height: 26px; padding: 0; color: var(--vscode-descriptionForeground); background: transparent; border-color: transparent; text-align: center; font-size: 17px; }
 .remove:hover { color: var(--vscode-errorForeground); }
 .duplicate { grid-column: 2; color: var(--vscode-errorForeground); overflow-wrap: anywhere; }

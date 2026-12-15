@@ -54,12 +54,12 @@
       "editor/title": [
         {
           "command": "optieditor.openFavorites",
-          "when": "resourceFilename =~ /(?i)^OptiScaler\\.ini$/",
+          "when": "resourceScheme == file && resourceFilename =~ /^OptiScaler\\.ini$/i",
           "group": "navigation"
         },
         {
           "command": "optieditor.addCurrent",
-          "when": "resourceFilename =~ /(?i)^OptiScaler\\.ini$/",
+          "when": "resourceScheme == file && resourceFilename =~ /^OptiScaler\\.ini$/i",
           "group": "navigation"
         }
       ],
@@ -75,7 +75,7 @@
   "scripts": {
     "clean": "node scripts/clean.cjs",
     "compile": "tsc -p .",
-    "test": "npm run compile && node --test out/test/*.test.js",
+    "test": "npm run compile && node --test out/test/*.test.js tests/webview-regressions.test.cjs",
     "test:host": "npm run compile && npm run copy-schema && node tests/runTest.cjs",
     "copy-schema": "node scripts/copy-schema.cjs",
     "package": "npm run compile && npm run copy-schema && vsce package --out OptiEditor-VSCode.vsix"

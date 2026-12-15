@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { addFavorite, DEFAULT_FAVORITES, initialFavorites, isCurrentSession, isTargetFileName, loadSchema, makeGroups, normalizeKey, parseIni, prepareBatch, removeFavorite, REPLACEMENT_SUGGESTIONS, sameIniKey, uniqueEntry, validateValue } from '../model';
+import { addFavorite, DEFAULT_FAVORITES, initialFavorites, isCurrentSession, isTargetFileName, loadSchema, makeGroups, normalizeKey, parseIni, prepareBatch, removeFavorite, REPLACEMENT_SUGGESTIONS, sameIniKey, suggestionsFor, uniqueEntry, validateValue } from '../model';
 
 const schema = loadSchema(path.resolve(__dirname, '../../../'));
 
@@ -41,6 +42,18 @@ test('sections merge case-insensitively in first-seen order and duplicates are r
   assert.equal(groups[0].rows[0].value, '');
 });
 
+test('closed controls retain exact case-variant and empty live values as current options', () => {
+  const groups = makeGroups('[FrameGen]\nEnabled=TRUE\nFGInput=dlssg\nFGOutput=AUTO\n', [
+    { section: 'FrameGen', key: 'Enabled' }, { section: 'FrameGen', key: 'FGInput' }, { section: 'FrameGen', key: 'FGOutput' },
+  ], schema);
+  for (const row of groups[0].rows) assert.ok(row.controlOptions?.some(option => option.value === row.value), `${row.key} should have an exact current option`);
+  assert.equal(groups[0].rows.find(row => row.key === 'Enabled')?.controlOptions?.find(option => option.value === 'TRUE')?.label, 'TRUE (current)');
+  assert.equal(groups[0].rows.find(row => row.key === 'FGInput')?.controlOptions?.find(option => option.value === 'dlssg')?.label, 'dlssg (current)');
+  const empty = makeGroups('[FrameGen]\nEnabled=\n', [{ section: 'FrameGen', key: 'Enabled' }], schema)[0].rows[0];
+  assert.equal(empty.value, '');
+  assert.equal(empty.controlOptions?.find(option => option.value === '')?.label, '(empty current)');
+});
+
 test('unique key lookup distinguishes missing, duplicate, and section-qualified keys', () => {
   const text = '[A]\nK=one\n[B]\nK=two\n[A]\nOther=3\n';
   assert.equal(uniqueEntry(text, { section: 'a', key: 'k' })?.value, 'one');
@@ -51,7 +64,7 @@ test('unique key lookup distinguishes missing, duplicate, and section-qualified 
 
 test('bundled schema identity, closed options, boolean auto, numeric bounds and custom suggestions validate', () => {
   assert.equal(schema.schemaId, 'optiscaler.v10.master');
-  assert.equal(schema.settingCount, 357);
+  assert.equal(schema.settingCount, schema.settings.length);
   const find = (id: string) => schema.settings.find(item => item.id === id)!;
   assert.equal(validateValue('AUTO', find('FrameGen.Enabled')), undefined);
   assert.equal(validateValue('maybe', find('FrameGen.Enabled')) !== undefined, true);
@@ -59,13 +72,24 @@ test('bundled schema identity, closed options, boolean auto, numeric bounds and 
   assert.equal(validateValue('not-a-mode', find('FrameGen.FGInput')) !== undefined, true);
   assert.equal(validateValue('0x2D', find('Menu.ShortcutKey')), undefined);
   assert.equal(validateValue('-1', find('Menu.ShortcutKey')), undefined);
+  assert.equal(validateValue('0', find('Menu.ShortcutKey')), undefined);
+  assert.equal(validateValue('255', find('Menu.ShortcutKey')), undefined);
+  assert.equal(validateValue('0xFF', find('Menu.ShortcutKey')), undefined);
+  assert.notEqual(validateValue('-2', find('Menu.ShortcutKey')), undefined);
+  assert.notEqual(validateValue('256', find('Menu.ShortcutKey')), undefined);
+  assert.notEqual(validateValue('0x100', find('Menu.ShortcutKey')), undefined);
   assert.equal(validateValue('3.5', find('Menu.ShortcutKey')) !== undefined, true);
   assert.equal(validateValue('999999999999', find('Menu.ShortcutKey')) !== undefined, true);
   assert.equal(validateValue('1e999', find('Menu.FpsScale')) !== undefined, true);
+  assert.equal(find('XeFG.InterpolationCount').maximum, null);
+  assert.equal(validateValue('2147483647', find('XeFG.InterpolationCount')), undefined);
+  assert.notEqual(validateValue('2147483648', find('XeFG.InterpolationCount')), undefined);
+  assert.notEqual(validateValue('', find('FrameGen.FGNvngxReplacement')), undefined);
   assert.deepEqual(REPLACEMENT_SUGGESTIONS, ['auto', 'MFGUnlocker', 'XeFG_NVNGX', 'dlssg-to-xefg']);
   const groups = makeGroups('[FrameGen]\nFGNvngxReplacement=Nukems\n', [{ section: 'FrameGen', key: 'FGNvngxReplacement' }], schema);
   assert.deepEqual(groups[0].rows[0].suggestions, REPLACEMENT_SUGGESTIONS);
   assert.equal(validateValue('A custom provider', find('FrameGen.FGNvngxReplacement')), undefined);
+  assert.deepEqual(suggestionsFor({ ...find('FrameGen.FGNvngxReplacement'), key: 'OtherProvider' }), ['auto', 'none', 'nukems', 'arturs', 'ffx', 'combo']);
   for (const setting of schema.settings.filter(item => item.optionsMode === 'closed')) {
     for (const option of setting.options) assert.equal(validateValue(option.value, setting), undefined, `${setting.id} should accept ${option.value}`);
     if (setting.supportsAuto) assert.equal(validateValue('auto', setting), undefined, `${setting.id} should accept auto`);
@@ -107,4 +131,15 @@ test('only the actual OptiScaler.ini basename is targeted', () => {
   assert.equal(isTargetFileName('C:\\game\\OPTISCALER.INI'), true);
   assert.equal(isTargetFileName('/game/Other.ini'), false);
   assert.equal(isTargetFileName('OptiScaler.ini.generated'), false);
+});
+
+test('editor title actions are restricted to local OptiScaler.ini and use the supported regex flag', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'));
+  const actions = manifest.contributes.menus['editor/title'];
+  assert.equal(actions.length, 2);
+  for (const action of actions) {
+    assert.match(action.when, /resourceScheme == file/);
+    assert.ok(action.when.includes('resourceFilename =~ /^OptiScaler\\.ini$/i'));
+    assert.doesNotMatch(action.when, /\(\?i\)/);
+  }
 });

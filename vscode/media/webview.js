@@ -1,5 +1,6 @@
 (function () {
   const vscode = acquireVsCodeApi();
+  const helpers = window.OptiEditorWebviewHelpers;
   const groupsHost = document.getElementById('groups');
   const empty = document.getElementById('empty');
   const status = document.getElementById('status');
@@ -40,26 +41,28 @@
   function controlFor(row, record) {
     const setting = row.setting;
     let control;
+    let suggestionSelect;
     if (setting && (setting.optionsMode === 'closed' || setting.valueType === 'boolean')) {
       control = element('select');
       control.setAttribute('aria-label', `${row.section}.${row.key}`);
-      const values = [];
-      if (setting.supportsAuto) values.push({ value: 'auto', label: 'auto' });
-      for (const item of setting.options || []) values.push(item);
-      if (setting.valueType === 'boolean') values.push({ value: 'true', label: 'true' }, { value: 'false', label: 'false' });
-      if (row.value && !values.some(item => item.value.toLowerCase() === row.value.toLowerCase())) values.push({ value: row.value, label: `${row.value} (current)` });
-      for (const item of values) { const option = element('option', '', control); option.value = item.value; option.textContent = item.label; }
-      control.value = row.value;
+      for (const item of row.controlOptions || []) { const option = element('option', '', control); option.value = item.value; option.textContent = item.label; }
+      helpers.showLiveValue(control, row.value);
       control.addEventListener('change', () => send('commit', record.row, control.value));
     } else {
       control = element('input'); control.type = 'text'; control.spellcheck = false;
       control.setAttribute('aria-label', `${row.section}.${row.key}`);
       if (setting && setting.optionsMode === 'suggestions') {
-        const listId = `suggestions-${Math.random().toString(36).slice(2)}`;
-        const list = element('datalist'); list.id = listId;
-        const suggestions = row.suggestions || (setting.options || []).map(item => item.value);
-        for (const suggestion of suggestions) { const option = element('option', '', list); option.value = suggestion; }
-        control.setAttribute('list', listId); record.controlHost.appendChild(list);
+        suggestionSelect = element('select');
+        suggestionSelect.setAttribute('aria-label', `${row.section}.${row.key} suggestions`);
+        const placeholder = element('option', '', suggestionSelect);
+        placeholder.value = ''; placeholder.textContent = 'Suggestions…';
+        for (const suggestion of row.suggestions || []) {
+          const option = element('option', '', suggestionSelect);
+          option.value = suggestion; option.textContent = suggestion;
+        }
+        suggestionSelect.addEventListener('change', () => {
+          helpers.commitSuggestionSelection(suggestionSelect, control, record.row, localDrafts, send, identity);
+        });
       }
       control.value = row.value;
       control.addEventListener('input', () => {
@@ -73,7 +76,7 @@
         if (event.key === 'Escape') { event.preventDefault(); localDrafts.delete(identity(record.row.section, record.row.key)); send('discard', record.row); }
       });
     }
-    return control;
+    return { control, suggestionSelect };
   }
   function render(state) {
     if (!state.eligible || state.session !== currentSession) localDrafts.clear();
@@ -119,7 +122,7 @@
         record.remove.disabled = false;
         if (row.duplicate) {
           localDrafts.delete(id);
-          record.controlHost.replaceChildren(); record.control = null;
+          record.controlHost.replaceChildren(); record.control = null; record.suggestionSelect = null;
           if (!record.duplicate) record.duplicate = element('span', 'duplicate', record.root);
           record.duplicate.textContent = 'Duplicate key — read-only';
         } else {
@@ -127,11 +130,16 @@
           const useSelect = row.setting && (row.setting.optionsMode === 'closed' || row.setting.valueType === 'boolean');
           if (!record.control || ((record.control instanceof HTMLSelectElement) !== !!useSelect)) {
             record.controlHost.replaceChildren();
-            const control = controlFor(row, record);
-            record.controlHost.appendChild(control);
-            record.control = control;
+            const controls = controlFor(row, record);
+            record.control = controls.control;
+            record.suggestionSelect = controls.suggestionSelect;
+            if (record.suggestionSelect) {
+              const wrapper = element('div', 'suggestion-controls', record.controlHost);
+              wrapper.appendChild(record.control); wrapper.appendChild(record.suggestionSelect);
+            } else record.controlHost.appendChild(record.control);
           }
           record.control.disabled = false;
+          if (record.suggestionSelect) record.suggestionSelect.disabled = false;
           let localDraft = localDrafts.get(id);
           if (localDraft && row.value !== localDraft.expected && row.value !== localDraft.value) {
             localDrafts.delete(id); localDraft = undefined;
@@ -144,10 +152,7 @@
             record.control.value = shown;
           }
           if (record.control instanceof HTMLSelectElement) {
-            if (![...record.control.options].some(option => option.value.toLowerCase() === shown.toLowerCase())) {
-              const option = element('option', '', record.control); option.value = shown; option.textContent = `${shown} (current)`;
-            }
-            record.control.value = shown;
+            helpers.showLiveValue(record.control, shown);
           }
         }
         placeAt(groupRecord.rows, record.root, rowIndex);
