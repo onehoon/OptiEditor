@@ -89,11 +89,11 @@ OptiScaler Update permits upgrades, downgrades, and equal-version replacement wi
 
 ## Notepad++ plugin (OptiScaler 0.10 only)
 
-The separate native x64 Notepad++ plugin edits the active `OptiScaler.ini` buffer using the OptiScaler 0.10 schema. It does not scan game folders, inspect proxy binaries, or support the OptiScaler 0.9 schema. The desktop app behavior is unchanged; the plugin ZIP remains a separate CI artifact.
+The separate native x64 Notepad++ plugin edits the active `OptiScaler.ini` buffer using the OptiScaler 0.10 schema. It does not scan game folders, inspect proxy binaries, or support the OptiScaler 0.9 schema. The desktop app behavior is unchanged. Stable releases include the plugin ZIP alongside the desktop installer and VS Code extension; the independent plugin CI also provides a build artifact.
 
 ### Install
 
-1. Download the `OptiEditor-NotepadPlusPlus-x64` ZIP from the **Notepad++ plugin CI** run's Artifacts section.
+1. Download `OptiEditor-NotepadPlusPlus-x64.zip` from the [OptiEditor GitHub Releases](https://github.com/onehoon/OptiEditor/releases) page.
 2. Extract its `OptiEditor` folder into Notepad++'s `plugins` folder. The result must be `Notepad++\plugins\OptiEditor\OptiEditor.dll`.
 3. Restart 64-bit Notepad++ and open **Plugins → OptiEditor → OptiEditor Favorites**.
 
