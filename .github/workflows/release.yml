@@ -24,6 +24,9 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: vscode/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
       - id: version
         shell: pwsh
         run: |
@@ -48,6 +51,24 @@ jobs:
           npm run package
           if ($LASTEXITCODE -ne 0) { throw 'VS Code extension packaging failed.' }
           ../scripts/Verify-Vsix.ps1 -VsixPath ./OptiEditor-VSCode.vsix
+      - name: Build, test and package Notepad++ x64 plugin before publishing
+        shell: pwsh
+        run: |
+          cmake -S notepadpp -B build/notepadpp -A x64 "-DOPTIEDITOR_RELEASE_VERSION=${{ steps.version.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { throw 'Notepad++ plugin configuration failed.' }
+          cmake --build build/notepadpp --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Notepad++ plugin build failed.' }
+          ctest --test-dir build/notepadpp -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Notepad++ plugin tests failed.' }
+          $dll = Join-Path $env:GITHUB_WORKSPACE 'build/notepadpp/stage/OptiEditor/OptiEditor.dll'
+          if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Expected plugin DLL was not produced: $dll" }
+          $package = Join-Path $env:RUNNER_TEMP 'optieditor-npp-package'
+          $pluginFolder = Join-Path $package 'OptiEditor'
+          New-Item -ItemType Directory -Path $pluginFolder -Force | Out-Null
+          Copy-Item -LiteralPath $dll -Destination (Join-Path $pluginFolder 'OptiEditor.dll')
+          $zip = Join-Path $env:RUNNER_TEMP 'OptiEditor-NotepadPlusPlus-x64.zip'
+          Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip -Force
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw 'Notepad++ plugin ZIP was not produced.' }
       - name: Download previous Velopack release for delta generation
         shell: pwsh
         env:
@@ -63,16 +84,19 @@ jobs:
         run: if (!(Test-Path 'publish/OptiEditor.pri')) { throw 'WinUI PRI resource was not published.' }
       - run: dotnet vpk pack --packId OptiEditor --packVersion ${{ steps.version.outputs.version }} --packDir publish --mainExe OptiEditor.exe --packTitle OptiEditor --packAuthors onehoon --runtime win10.0.17763-x64
       - run: dotnet vpk upload github --repoUrl "https://github.com/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}" --publish --releaseName "OptiEditor ${{ steps.version.outputs.version }}" --tag "v${{ steps.version.outputs.version }}"
-      - name: Attach the VSIX to the existing release
+      - name: Attach the VSIX and Notepad++ ZIP to the existing release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "v${{ steps.version.outputs.version }}"
-          gh release upload $tag "vscode/OptiEditor-VSCode.vsix" --repo "${{ github.repository }}" --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'VS Code VSIX upload failed.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'OptiEditor-NotepadPlusPlus-x64.zip'
+          gh release upload $tag "vscode/OptiEditor-VSCode.vsix" $zip --repo "${{ github.repository }}" --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Plugin asset upload failed.' }
           $asset = gh release view $tag --repo "${{ github.repository }}" --json assets --jq '.assets[].name | select(. == "OptiEditor-VSCode.vsix")'
-          if ($asset -ne 'OptiEditor-VSCode.vsix') { throw 'The published GitHub Release is missing OptiEditor-VSCode.vsix.' }
+          if ($LASTEXITCODE -ne 0 -or $asset -ne 'OptiEditor-VSCode.vsix') { throw 'The published GitHub Release is missing OptiEditor-VSCode.vsix.' }
+          $asset = gh release view $tag --repo "${{ github.repository }}" --json assets --jq '.assets[].name | select(. == "OptiEditor-NotepadPlusPlus-x64.zip")'
+          if ($LASTEXITCODE -ne 0 -or $asset -ne 'OptiEditor-NotepadPlusPlus-x64.zip') { throw 'The published GitHub Release is missing OptiEditor-NotepadPlusPlus-x64.zip.' }
       - name: Prepend the game-closing caution to the release notes
         shell: pwsh
         env:
