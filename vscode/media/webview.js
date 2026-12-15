@@ -31,7 +31,7 @@
   function createRow(row) {
     const root = element('div', 'row');
     const label = element('span', 'key', root);
-    const controlHost = element('div', '', root);
+    const controlHost = element('div', 'control-host', root);
     const remove = element('button', 'remove', root);
     remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label', `Remove ${row.section}.${row.key} from favorites`);
     const record = { root, label, controlHost, remove, control: null, row };

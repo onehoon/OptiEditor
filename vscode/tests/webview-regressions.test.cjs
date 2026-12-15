@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const { commitSuggestionSelection, showLiveValue } = require('../media/webview-helpers.js');
 
@@ -41,4 +43,13 @@ test('the suggestion placeholder does not commit or clear staged input', () => {
   assert.equal(input.value, 'custom draft');
   assert.equal(drafts.get(id), draft);
   assert.deepEqual(messages, []);
+});
+
+test('narrow rows position the control host without overlapping nested controls', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../media/webview.css'), 'utf8');
+  const webview = fs.readFileSync(path.join(__dirname, '../media/webview.js'), 'utf8');
+  assert.match(webview, /element\('div', 'control-host', root\)/);
+  assert.match(css, /\.control-host\s*\{[^}]*min-width:\s*0/);
+  assert.match(css, /\.row\s*>\s*\.control-host\s*\{[^}]*grid-column:\s*1;[^}]*grid-row:\s*2/);
+  assert.doesNotMatch(css, /\.row input,\s*\.row select,\s*\.duplicate\s*\{\s*grid-column:\s*1;\s*grid-row:\s*2/);
 });
