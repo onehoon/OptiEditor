@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(OptiEditorNotepadPlusPlus VERSION 0.1.0 LANGUAGES CXX)
+set(OPTIEDITOR_RELEASE_VERSION "0.1.0" CACHE STRING "OptiEditor plugin build version")
+project(OptiEditorNotepadPlusPlus VERSION ${OPTIEDITOR_RELEASE_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
